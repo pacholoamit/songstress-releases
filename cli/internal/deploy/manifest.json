@@ -1,6 +1,6 @@
 {
   "images": {
-    "songstress": "ghcr.io/pacholoamit/songstress:v0.56.0",
+    "songstress": "ghcr.io/pacholoamit/songstress:v0.56.1",
     "gluetun": "qmcgaw/gluetun:v3"
   }
 }
