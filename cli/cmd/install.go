@@ -315,6 +315,7 @@ func (r *installRun) apply(ctx context.Context, a deploy.Answers, s deploy.Secre
 	if err != nil {
 		return err
 	}
+	left := before(a.InstallDir, rendered.ComposeArgs, r.prev.Found())
 	if r.prev.Found() {
 		changed := changedFiles(a.InstallDir, rendered.Files)
 		r.note(describeChanges(changed))
@@ -326,10 +327,10 @@ func (r *installRun) apply(ctx context.Context, a deploy.Answers, s deploy.Secre
 		}
 	}
 	if err := writeDeployment(a, rendered); err != nil {
-		return err
+		return r.stopped(left, err)
 	}
 	if err := deploy.WriteLock(a.InstallDir, newLock(r.prev, a, r.m)); err != nil {
-		return err
+		return r.stopped(left, err)
 	}
 
 	var show execute.Shower
@@ -338,16 +339,16 @@ func (r *installRun) apply(ctx context.Context, a deploy.Answers, s deploy.Secre
 	}
 	// Only the manifest's pins are guaranteed to be in a registry; anything else
 	// (an override, or an image kept from the previous install) may be local.
-	if err := execute.Up(a.InstallDir, rendered.ComposeArgs, preflight.DefaultRunner, show, r.note, r.image != r.pinned); err != nil {
-		return err
+	if err := execute.Up(a.InstallDir, rendered.ComposeArgs, r.run, show, r.note, r.image != r.pinned); err != nil {
+		return r.stopped(left, err)
 	}
 	if err := verifyStack(ctx, a, s, r.note); err != nil {
-		r.reportFailed(ctx, a, rendered.ComposeArgs, err)
+		r.reportFailed(ctx, a, left, err)
 		return errNotWorking
 	}
 
 	fmt.Fprintln(r.out)
-	fmt.Fprintln(r.out, execute.PS(a.InstallDir, rendered.ComposeArgs, preflight.DefaultRunner))
+	fmt.Fprintln(r.out, execute.PS(a.InstallDir, rendered.ComposeArgs, r.run))
 	printSummary(r.out, a, outcome{
 		rerun: r.prev.Found(), keptAdmin: r.keptAdmin, imports: r.prev.HadMusicServer(),
 		adminChosen: r.adminChosen, lan: lanAddress(), defaultDir: a.InstallDir == defaultInstallDir(),

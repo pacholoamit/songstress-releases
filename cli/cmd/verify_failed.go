@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"strings"
 
 	"github.com/pacholoamit/songstress-releases/cli/internal/deploy"
@@ -20,37 +19,28 @@ var errNotWorking = errors.New("Songstress isn't working yet: the next step is a
 
 // failedRun is what the report on a failed verify says.
 type failedRun struct {
-	err         error
-	ps          string // docker compose ps
-	answering   bool   // the web app answers
-	lan         string // this machine's LAN address ("" unknown)
-	composeArgs []string
-	again       string // the command that re-runs this install
-	rerun       bool   // an update: previous/ holds what it replaced
+	err       error
+	ps        string // docker compose ps
+	answering bool   // the web app answers
+	lan       string // this machine's LAN address ("" unknown)
+	again     string // the command that re-runs this install
+	left      leftover
 }
 
 // reportFailed tells a person whose install started but doesn't work yet
 // what runs, what still works, the one next step, and how to stop or undo.
-func (r *installRun) reportFailed(ctx context.Context, a deploy.Answers, composeArgs []string, err error) {
-	again := "songstress install"
-	if a.InstallDir != defaultInstallDir() {
-		again += " --install-dir " + a.InstallDir
-	}
+func (r *installRun) reportFailed(ctx context.Context, a deploy.Answers, left leftover, err error) {
 	stack := verify.Stack{Base: fmt.Sprintf("http://127.0.0.1:%d", a.Port)}
 	fmt.Fprintln(r.out)
 	printVerifyFailed(r.out, a, failedRun{
-		err: err, ps: execute.PS(a.InstallDir, composeArgs, r.run), answering: stack.Answering(ctx), lan: lanAddress(),
-		composeArgs: composeArgs, again: again, rerun: r.prev.Found(),
+		err: err, ps: execute.PS(a.InstallDir, left.composeArgs, r.run), answering: stack.Answering(ctx), lan: lanAddress(),
+		again: rerunCommand(a.InstallDir), left: left,
 	})
 }
 
 func printVerifyFailed(out io.Writer, a deploy.Answers, f failedRun) {
 	line := func(s string) { fmt.Fprintln(out, ui.Styles.Dim.Render(s)) }
-	compose := "cd " + a.InstallDir + " && docker compose"
-	if len(f.composeArgs) > 0 {
-		compose += " " + strings.Join(f.composeArgs, " ")
-	}
-	logs := compose + " logs songstress"
+	logs := f.left.compose() + " logs songstress"
 
 	var lib *verify.LibraryError
 	if errors.As(f.err, &lib) {
@@ -88,12 +78,8 @@ func printVerifyFailed(out io.Writer, a deploy.Answers, f failedRun) {
 	if lib != nil {
 		line("  its log: " + logs)
 	}
-	line("  to stop it: " + compose + " down (your data stays in " + filepath.Join(a.InstallDir, "data") + ")")
-	if f.rerun {
-		line("  to undo this run: the files it replaced are in " + filepath.Join(a.InstallDir, previousDir) +
-			" (README, \"Rolling back\")")
-	} else {
-		line("  to remove it: stop it, then delete " + a.InstallDir)
+	for _, s := range f.left.undo(true) {
+		line(s)
 	}
 }
 

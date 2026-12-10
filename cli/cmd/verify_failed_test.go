@@ -11,6 +11,7 @@ import (
 
 func failedOutput(f failedRun) string {
 	a := deploy.Answers{InstallDir: "/srv/songstress", MusicDir: "/srv/music", Port: 8090}
+	f.left.dir = a.InstallDir
 	var out strings.Builder
 	printVerifyFailed(&out, a, f)
 	return out.String()
@@ -23,7 +24,7 @@ const ps = "NAME         STATUS\nsongstress   Up 2 minutes (healthy)"
 func TestAFailedVerifyIsNotAWall(t *testing.T) {
 	out := failedOutput(failedRun{
 		err: &verify.LibraryError{Code: "permission", Reason: "Songstress runs as user 1000 and can’t open the music folder."},
-		ps:  ps, answering: true, lan: "192.168.1.20", composeArgs: []string{"-f", "compose.yaml"},
+		ps:  ps, answering: true, lan: "192.168.1.20", left: leftover{composeArgs: []string{"-f", "compose.yaml"}, madeDir: true},
 		again: "songstress install --install-dir /srv/songstress",
 	})
 	for _, want := range []string{
@@ -47,7 +48,7 @@ func TestAFailedVerifyIsNotAWall(t *testing.T) {
 func TestAFailedVerifyOfAnotherKind(t *testing.T) {
 	out := failedOutput(failedRun{
 		err: errors.New("the worker never reported in: no heartbeat yet"), ps: "", answering: false,
-		composeArgs: []string{"-f", "compose.yaml"}, again: "songstress install", rerun: true,
+		again: "songstress install", left: leftover{composeArgs: []string{"-f", "compose.yaml"}, rerun: true},
 	})
 	for _, want := range []string{
 		"✗ The install didn't finish: the worker never reported in: no heartbeat yet",
