@@ -28,13 +28,15 @@ type installFlags struct {
 	VoicePort       int
 	TZ              string
 	Components      string
-	WGPrivateKey    string
 	AdminEmail      string
 	AdminPassword   string
 	SkipAdminSeed   bool
 	Telemetry       bool
 	SongstressImage string
 	PublicURL       string
+	// ownVPN: the install directory holds its own VPN (deploy.Answers.OwnVPN),
+	// found there, never a flag.
+	ownVPN bool
 }
 
 // installURL is the one-line installer: it fetches the newest CLI, which pins
@@ -83,8 +85,12 @@ kept by later re-runs.`,
 	c.Flags().IntVar(&f.Port, "port", 8090, "dashboard port: the web app, and what the desktop and mobile apps connect to")
 	c.Flags().IntVar(&f.VoicePort, "voice-port", deploy.DefaultVoicePort, "Jam voice's port, UDP and the same TCP port: people in a Jam talk through it")
 	c.Flags().StringVar(&f.TZ, "tz", detectTZ(), "timezone")
-	c.Flags().StringVar(&f.Components, "components", "", "optional extras, comma-separated: vpn (downloads through WireGuard)")
-	c.Flags().StringVar(&f.WGPrivateKey, "wg-private-key", "", "WireGuard private key (with components=vpn)")
+	// Songstress no longer sets up a VPN, its only component: both flags stay
+	// so a script that passes them hears why, instead of an unknown flag.
+	c.Flags().StringVar(&f.Components, "components", "", "retired: there are no optional components")
+	_ = c.Flags().MarkHidden("components")
+	c.Flags().String("wg-private-key", "", "retired with the VPN component")
+	_ = c.Flags().MarkDeprecated("wg-private-key", "Songstress no longer sets up a VPN")
 	c.Flags().StringVar(&f.AdminEmail, "admin-email", "admin@songstress.local", "admin sign-in email (web/desktop/mobile + dashboard)")
 	c.Flags().StringVar(&f.AdminPassword, "admin-password", "", "set the admin password instead of generating one (first install only)")
 	c.Flags().BoolVar(&f.SkipAdminSeed, "skip-admin-seed", false, "leave the admin unset — create it in-app on first connect")
@@ -120,7 +126,7 @@ func answersFromFlags(f installFlags) (deploy.Answers, error) {
 		InstallDir: f.InstallDir, MusicDir: f.MusicDir, Port: f.Port, VoicePort: f.VoicePort, TZ: f.TZ,
 		PUID: os.Getuid(), PGID: os.Getgid(),
 		Telemetry: f.Telemetry, AdminEmail: f.AdminEmail, SkipAdminSeed: f.SkipAdminSeed,
-		PublicURL: f.PublicURL,
+		PublicURL: f.PublicURL, OwnVPN: f.ownVPN,
 	}
 	if a.MusicDir == "" {
 		return a, fmt.Errorf("--music-dir is required with --yes")
@@ -145,16 +151,7 @@ func answersFromFlags(f installFlags) (deploy.Answers, error) {
 	if f.AdminPassword != "" && len(f.AdminPassword) < 10 {
 		return a, fmt.Errorf("--admin-password must be at least 10 characters")
 	}
-	for _, c := range strings.Split(f.Components, ",") {
-		switch strings.TrimSpace(c) {
-		case "":
-		case "vpn":
-			a.VPN = true
-		default:
-			return a, fmt.Errorf("unknown component %q (valid: vpn)", c)
-		}
-	}
-	if err := deploy.VoicePortProblem(a.VoicePort, a.Port, a.VPN); err != nil {
+	if err := deploy.VoicePortProblem(a.VoicePort, a.Port, a.OwnVPN); err != nil {
 		return a, fmt.Errorf("--voice-port %d: %w", a.VoicePort, err)
 	}
 	return a, nil
@@ -163,6 +160,9 @@ func answersFromFlags(f installFlags) (deploy.Answers, error) {
 func runInstall(cmd *cobra.Command, f installFlags) error {
 	r := &installRun{out: cmd.OutOrStdout(), changed: cmd.Flags().Changed, prompt: !f.Yes && ui.CanPrompt()}
 	fmt.Fprintln(r.out, ui.Banner())
+	if err := componentsProblem(f.Components); err != nil {
+		return err
+	}
 	if err := r.prepare(&f); err != nil {
 		return err
 	}
@@ -221,6 +221,11 @@ func (r *installRun) prepare(f *installFlags) error {
 				"which stays until you delete it")
 		}
 		if n := sideCarNote(f.InstallDir, r.prev); n != "" {
+			r.note(n)
+		}
+		if n, loud := vpnNote(f.InstallDir, r.prev); loud {
+			r.warn(n)
+		} else if n != "" {
 			r.note(n)
 		}
 	} else if r.prompt || f.Yes {
@@ -420,8 +425,8 @@ func printSummary(out io.Writer, a deploy.Answers, o outcome) {
 // voiceLine is the summary's word on Jam voice's port, the second one the
 // install publishes.
 func voiceLine(a deploy.Answers) string {
-	if a.VPN {
-		return fmt.Sprintf("  Jam voice: UDP and TCP %d, published on gluetun — README › Jam voice behind the VPN says who it reaches", a.VoicePort)
+	if a.OwnVPN {
+		return fmt.Sprintf("  Jam voice: UDP and TCP %d, published on the gluetun container of your %s", a.VoicePort, deploy.VPNOverlay)
 	}
 	return fmt.Sprintf("  Jam voice: UDP and TCP %d — let both through this host's firewall; README › Jam voice says when to forward it", a.VoicePort)
 }

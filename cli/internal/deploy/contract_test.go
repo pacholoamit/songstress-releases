@@ -178,7 +178,7 @@ func lineDiff(old, new string) string {
 // for itself — with or without the optional components.
 func TestComposeForwardsTheServerEnvContract(t *testing.T) {
 	c := loadContract(t)
-	modes := map[string]func(*Answers){"plain": func(*Answers) {}, "everything": func(a *Answers) { a.VPN, a.ImportData = true, true }}
+	modes := map[string]func(*Answers){"plain": func(*Answers) {}, "everything": func(a *Answers) { a.OwnVPN, a.ImportData = true, true }}
 	for name, mode := range modes {
 		t.Run(name, func(t *testing.T) {
 			r := render(t, matrixCase{mut: mode})

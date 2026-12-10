@@ -19,7 +19,6 @@ type Answers struct {
 	TZ         string `json:"tz"`
 	PUID       int    `json:"puid"`
 	PGID       int    `json:"pgid"`
-	VPN        bool   `json:"vpn"`
 	Telemetry  bool   `json:"telemetry"`
 	AdminEmail string `json:"admin_email,omitempty"`
 	// SkipAdminSeed leaves SONGSTRESS_ADMIN_EMAIL/PASSWORD empty so the server
@@ -40,10 +39,16 @@ type Answers struct {
 	// app on, for emailed links. Operators usually add it to .env by hand; a
 	// re-run carries it over instead of blanking it.
 	PublicURL string `json:"public_url,omitempty"`
-	// Keep carries hand-edited, NON-secret .env values across a re-run (a VPN
-	// provider, LAN_SUBNET, …) so regenerating the file doesn't reset them.
-	// Never persisted: the lock holds answers, not .env contents.
-	Keep map[string]string `json:"-"`
+	// ManagedVPN is true only in a lock an earlier CLI wrote for an install it
+	// set up with a VPN (gluetun). This CLI never sets it, so its next lock
+	// drops it: the install hears once that Songstress no longer manages one.
+	ManagedVPN bool `json:"vpn,omitempty"`
+	// OwnVPN: the install directory holds a compose.vpn.yaml, the VPN an
+	// earlier CLI set up. Songstress no longer sets up or manages a VPN, so
+	// the file is the operator's own: it is never rewritten or removed, and
+	// the stack keeps running inside its gluetun, as it did, until they
+	// delete it. Found on disk at every run, never persisted.
+	OwnVPN bool `json:"-"`
 	// ImportData: the install keeps the database of the music server it ran
 	// beside until Songstress became one (data/navidrome/navidrome.db). The
 	// container reads it, read-only, for its first start's import. Found on
@@ -51,8 +56,9 @@ type Answers struct {
 	ImportData bool `json:"-"`
 }
 
-// KeepKeys are the hand-editable, non-secret .env keys a re-run carries over.
-var KeepKeys = []string{"VPN_SERVICE_PROVIDER", "WIREGUARD_ADDRESSES", "LAN_SUBNET"}
+// VPNOverlay is the compose file of the VPN an earlier CLI set up: the
+// operator's own now (Answers.OwnVPN).
+const VPNOverlay = "compose.vpn.yaml"
 
 // DefaultVoicePort is Jam voice's port when none is chosen: the server's own
 // default (VOICE_PORT in its compose.yaml).
@@ -68,13 +74,14 @@ const (
 	// 127.0.0.1): voice there gets UDP alone.
 	workerInside = 8092
 	// gluetunControl is gluetun's control server, in the network namespace
-	// Songstress shares with it behind the VPN.
+	// Songstress shares with it inside an install's own VPN.
 	gluetunControl = 8000
 )
 
 // VoicePortProblem says why Jam voice can't have port p beside the dashboard's
-// published port (nil when it can).
-func VoicePortProblem(p, dashboard int, vpn bool) error {
+// published port (nil when it can). ownVPN: the install runs inside its own
+// gluetun (Answers.OwnVPN), whose network voice shares.
+func VoicePortProblem(p, dashboard int, ownVPN bool) error {
 	switch {
 	case p < 1 || p > 65535:
 		return errors.New("use a port from 1 to 65535")
@@ -84,22 +91,21 @@ func VoicePortProblem(p, dashboard int, vpn bool) error {
 		return fmt.Errorf("%d is the dashboard's own port inside the container: pick another", p)
 	case p == workerInside:
 		return fmt.Errorf("%d is Songstress's worker inside the container (voice there would get UDP alone): pick another", p)
-	case vpn && p == gluetunControl:
-		return fmt.Errorf("%d is gluetun's control server, which voice shares a network with behind the VPN: pick another", p)
+	case ownVPN && p == gluetunControl:
+		return fmt.Errorf("%d is gluetun's control server, which voice shares a network with inside your VPN: pick another", p)
 	}
 	return nil
 }
 
-// Secrets are generated (or user-supplied for VPN/SMTP) at install time and
+// Secrets are generated (or user-supplied for SMTP) at install time and
 // written ONLY to .env. A re-run reads them back from the existing .env and
 // keeps them: the app admin is created once, with the first password, so a
 // rotated one would only lock them out.
 type Secrets struct {
 	AdminPassword string
-	WGPrivateKey  string
 	SMTPPassword  string
 	// Extra is what the operator added to .env by hand (LOG_LEVEL,
-	// GLUETUN_API_KEY, …), written back unchanged by a re-run. It can hold
+	// SPOTIFY_CLIENT_SECRET, …), written back unchanged by a re-run. It can hold
 	// credentials, so it travels with the secrets and never reaches compose.
 	Extra map[string]string
 }
@@ -129,7 +135,6 @@ func (s Secrets) Redacted() Secrets {
 	}
 	r := Secrets{
 		AdminPassword: hide(s.AdminPassword),
-		WGPrivateKey:  hide(s.WGPrivateKey),
 		SMTPPassword:  hide(s.SMTPPassword),
 	}
 	if s.Extra != nil {
