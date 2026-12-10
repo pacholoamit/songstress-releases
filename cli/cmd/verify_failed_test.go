@@ -69,3 +69,24 @@ func TestAFailedVerifyOfAnotherKind(t *testing.T) {
 		t.Errorf("an old server's library:\n%s", out)
 	}
 }
+
+// The next step follows the server's check: its action, then Check again in
+// Songstress when that sees the fix, or this installer again when Songstress
+// must start again. Without a check, today's sentence.
+func TestAFailedVerifyFollowsTheServersCheck(t *testing.T) {
+	run := func(lib *verify.LibraryError) string {
+		return failedOutput(failedRun{err: lib, answering: true, again: "songstress install --install-dir /srv/songstress"})
+	}
+	out := run(&verify.LibraryError{Code: "permission", Reason: "r", Action: "On your server, run: sudo chmod -R a+rX /srv/music.",
+		AfterFix: "check_again"})
+	mustSay(t, out, "  to fix it: On your server, run: sudo chmod -R a+rX /srv/music.\n")
+	mustSay(t, out, "  next step: fix it, then press Check again in Songstress (setup, or Manage ▸ Library): no re-run needed\n")
+	out = run(&verify.LibraryError{Code: "selinux", Reason: "r", Action: "Add :z.", AfterFix: "restart"})
+	mustSay(t, out, "  to fix it: Add :z.\n")
+	mustSay(t, out, "  next step: fix it, then run this installer again: `songstress install --install-dir /srv/songstress`\n")
+	out = run(&verify.LibraryError{Code: "permission", Reason: "r"})
+	mustSay(t, out, "  next step: fix that, then re-run `songstress install --install-dir /srv/songstress`: it checks the folder again")
+	if strings.Contains(out, "to fix it:") {
+		t.Errorf("no check, no action line:\n%s", out)
+	}
+}

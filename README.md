@@ -245,8 +245,9 @@ That's it. The line installs the `songstress` CLI (into `~/.local/bin`, or
 
 If that last check fails, the installer says what is running, whether the web
 app answers, and the one next step. For a music folder Songstress can't read,
-that step uses Songstress's own words: fix it, then re-run the installer, which
-checks the folder again. It also says how to stop the install, or undo it.
+the next step is Songstress's own: what to fix, then either Check again in
+Songstress or running the installer again, whichever Songstress says the fix
+needs. It also says how to stop the install, or undo it.
 
 The last screen lists the address to open (on this machine and from your other
 devices) and your admin email. The generated password is
@@ -316,8 +317,10 @@ folder, or finds nothing in it to play, you see Songstress's own words: what is
 wrong, and how to fix it. The installer then offers what it can do itself, each
 only if you say yes:
 
-- let every user read the folder (`chmod -R a+rX`), when you own it or install
-  as root;
+- let every user on the machine read the folder (`chmod -R a+rX`), when you own
+  it or install as root. It never offers this for a system folder: `/`, a
+  top-level folder like `/srv`, or a home folder itself, where it would make
+  everything readable, keys and mail too. There it offers another folder;
 - run Songstress as the folder's owner, as the owner of a network share, or as
   user 0 in rootless Docker;
 - add `:z` to the music line for SELinux, never for a system folder like

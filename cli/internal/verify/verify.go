@@ -76,7 +76,12 @@ func (s Stack) Run(ctx context.Context, b Budget) error {
 		return err
 	}
 	s.say("Checking it can read your library…")
-	return s.until(ctx, b.Music, s.library)
+	err = s.until(ctx, b.Music, s.library)
+	var lib *LibraryError
+	if errors.As(err, &lib) {
+		s.readCheck(ctx, token, lib)
+	}
+	return err
 }
 
 func (s Stack) say(line string) {
@@ -241,8 +246,50 @@ func (s Stack) library(ctx context.Context) error {
 // LibraryError is a library the server can't read, in its own words: Reason
 // is the sentence it says why with (without this machine's paths), Code its
 // fixed code (missing, permission, selinux, …; "" from servers before it).
+// Action and AfterFix are the import's check, when the server has one: the
+// one thing to do, and what follows the fix ("check_again": Check again in
+// Songstress sees it; "restart": Songstress must start again). Both "" when
+// it has none.
 type LibraryError struct {
-	Code, Reason string
+	Code, Reason     string
+	Action, AfterFix string
+}
+
+// readCheck fills lib's Action and AfterFix from the check the server keeps
+// with the music folder's import (GET /api/songstress/imports/state, an
+// admin's): the first library whose import ended unreadable or empty. One
+// look; a server without the route or the check, or an answer it can't read,
+// leaves lib as it is.
+func (s Stack) readCheck(ctx context.Context, token string, lib *LibraryError) {
+	code, raw, err := s.do(ctx, http.MethodGet, "/api/songstress/imports/state", token, nil)
+	if err != nil || code != http.StatusOK {
+		return
+	}
+	var state struct {
+		Current []struct {
+			Status string `json:"status"`
+			Check  *struct {
+				Code   string `json:"code"`
+				Action string `json:"action"`
+				Facts  struct {
+					AfterFix string `json:"after_fix"`
+				} `json:"facts"`
+			} `json:"check"`
+		} `json:"current"`
+	}
+	if json.Unmarshal(raw, &state) != nil {
+		return
+	}
+	for _, imp := range state.Current {
+		c := imp.Check
+		if c == nil || c.Code == "" || c.Code == "ok" || (imp.Status != "unreadable" && imp.Status != "empty") {
+			continue
+		}
+		if c.Facts.AfterFix == "check_again" || c.Facts.AfterFix == "restart" {
+			lib.Action, lib.AfterFix = c.Action, c.Facts.AfterFix
+		}
+		return
+	}
 }
 
 func (e *LibraryError) Error() string {

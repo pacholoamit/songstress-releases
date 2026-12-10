@@ -39,3 +39,49 @@ func TestAnswering(t *testing.T) {
 		}
 	}
 }
+
+const unreadable = `{"ok":true,"library":false,"library_reason":"Songstress can’t open the music folder.","library_code":"permission"}`
+
+// The import's check (GET /api/songstress/imports/state, signed in) says what
+// to do and what follows the fix, in the server's words: the installer keeps
+// no table of codes.
+func TestAnUnreadableLibraryCarriesTheServersCheck(t *testing.T) {
+	f := &fakeServer{heartbeat: time.Now(), instance: ownMusicServer, health: unreadable,
+		imports: `{"current":[{"library":"other","status":"done","check":{"code":"ok","facts":{"after_fix":"check_again"},"action":""}},` +
+			`{"library":"main","status":"unreadable","check":{"code":"permission","headline":"h","sentence":"s",` +
+			`"action":"On your server, run: sudo chmod -R a+rX /srv/music.","facts":{"after_fix":"check_again"}}}],"history":[]}`}
+	err := quick(f.start(t).URL).Run(context.Background(), short)
+	var lib *LibraryError
+	if !errors.As(err, &lib) {
+		t.Fatalf("got %v", err)
+	}
+	if lib.Action != "On your server, run: sudo chmod -R a+rX /srv/music." || lib.AfterFix != "check_again" {
+		t.Errorf("got %+v", lib)
+	}
+	f.imports = `{"current":[{"library":"main","status":"unreadable","check":{"code":"selinux","action":"Add :z.","facts":{"after_fix":"restart"}}}]}`
+	_ = errors.As(quick(f.start(t).URL).Run(context.Background(), short), &lib)
+	if lib.Action != "Add :z." || lib.AfterFix != "restart" {
+		t.Errorf("restart: %+v", lib)
+	}
+}
+
+// A server before the check (no route, or no check in it yet), or an answer
+// that can't be read, leaves the next step to the installer's own sentence.
+func TestNoCheckLeavesTheLibraryErrorAsItWas(t *testing.T) {
+	for name, imports := range map[string]string{
+		"no route":     "",
+		"no check yet": `{"current":[{"library":"main","status":"counting","check":null}]}`,
+		"an older row": `{"current":[{"library":"main","status":"unreadable"}]}`,
+		"not JSON":     `<html>`,
+		"no after_fix": `{"current":[{"library":"main","status":"unreadable","check":{"code":"permission","action":"x","facts":{}}}]}`,
+	} {
+		f := &fakeServer{heartbeat: time.Now(), instance: ownMusicServer, health: unreadable, imports: imports}
+		var lib *LibraryError
+		if !errors.As(quick(f.start(t).URL).Run(context.Background(), short), &lib) {
+			t.Fatalf("%s: not a LibraryError", name)
+		}
+		if lib.Action != "" || lib.AfterFix != "" || lib.Code != "permission" {
+			t.Errorf("%s: %+v", name, lib)
+		}
+	}
+}

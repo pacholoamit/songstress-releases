@@ -58,8 +58,10 @@ func printVerifyFailed(out io.Writer, a deploy.Answers, f failedRun) {
 		if lib.Reason != "" {
 			fmt.Fprintln(out, "  Songstress says: "+lib.Reason)
 		}
-		line("  next step: fix that, then re-run `" + f.again + "`: it checks the folder again before it starts Songstress, " +
-			"and offers what it can fix itself")
+		if lib.Action != "" && lib.AfterFix != "" {
+			fmt.Fprintln(out, "  to fix it: "+lib.Action)
+		}
+		line(libraryNextStep(lib, f.again))
 	} else {
 		fmt.Fprintln(out, ui.Styles.Err.Render("✗ The install didn't finish: "+f.err.Error()))
 		line("  next step: its log says why: " + logs)
@@ -93,4 +95,19 @@ func printVerifyFailed(out io.Writer, a deploy.Answers, f failedRun) {
 	} else {
 		line("  to remove it: stop it, then delete " + a.InstallDir)
 	}
+}
+
+// libraryNextStep follows the server's check (what follows the fix; its
+// action is said above), never a table of codes here. Without a check (a
+// server before it, or none kept yet), the re-run, whose folder check says
+// the rest.
+func libraryNextStep(lib *verify.LibraryError, again string) string {
+	switch lib.AfterFix {
+	case "check_again":
+		return "  next step: fix it, then press Check again in Songstress (setup, or Manage ▸ Library): no re-run needed"
+	case "restart":
+		return "  next step: fix it, then run this installer again: `" + again + "`"
+	}
+	return "  next step: fix that, then re-run `" + again + "`: it checks the folder again before it starts Songstress, " +
+		"and offers what it can fix itself"
 }

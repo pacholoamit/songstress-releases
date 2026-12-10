@@ -43,7 +43,8 @@ const (
 	runAsRoot    = "Run Songstress as user 0, group 0: in rootless Docker that is you, not this machine's root"
 	couldNotRun  = "The check of your music folder could not run: %s. The install goes on."
 	systemNoZ    = "%s is a system folder: the installer won't add :z to it."
-	chmodOffer   = "Let everyone read it: run chmod -R a+rX %s now (it only adds read access)"
+	systemNoMod  = "%s is a system folder: the installer won't run chmod on it."
+	chmodOffer   = "Let every user on this machine read it: run chmod -R a+rX %s now (it adds read access for all of them, and removes none)"
 	chmodFailed  = "chmod didn't finish: %s"
 	relabelOffer = "Add :z to the music line: Docker relabels %s and what is in it, so containers may read it (SELinux)"
 	ownerOffer   = "Run Songstress as the folder's owner: user %d, group %d"
@@ -165,10 +166,21 @@ func (c *folderCheck) offers(a deploy.Answers, ans probe.Answer) []offer {
 // permissionOffers: run chmod when the installing user may (root, or the
 // folder's owner) and the folder is the music folder or in it; and run as the
 // folder's owner when that is someone else than the run user, and not root.
+// On a system folder (a home itself, /, a top-level folder) chmod would make
+// everything in it readable by every user, keys and mail too: the installer
+// never runs it there, and offers another folder instead.
 func (c *folderCheck) permissionOffers(a deploy.Answers, ans probe.Answer) []offer {
 	var offers []offer
 	dir := ans.Facts.HostFolder
-	if dir != "" && within(dir, a.MusicDir) && c.mayChmod(dir) {
+	system := systemFolder(a.MusicDir) || (dir != "" && systemFolder(dir))
+	switch {
+	case system:
+		named := a.MusicDir
+		if !systemFolder(named) {
+			named = dir
+		}
+		c.say(ui.Styles.Warn.Render, fmt.Sprintf(systemNoMod, named))
+	case dir != "" && within(dir, a.MusicDir) && c.mayChmod(dir):
 		offers = append(offers, offer{fmt.Sprintf(chmodOffer, dir), func(*deploy.Answers) error {
 			if out, err := c.run("chmod", "-R", "a+rX", dir); err != nil {
 				return fmt.Errorf(chmodFailed, firstLine(out, err))
@@ -179,6 +191,9 @@ func (c *folderCheck) permissionOffers(a deploy.Answers, ans probe.Answer) []off
 	uid, gid := ans.Facts.OwnerUID, ans.Facts.OwnerGID
 	if uid != nil && gid != nil && *uid != 0 && *uid != ans.User.UID {
 		offers = append(offers, runAsOffer(fmt.Sprintf(ownerOffer, *uid, *gid), *uid, *gid))
+	}
+	if system {
+		offers = append(offers, offer{anotherDir, c.newFolder})
 	}
 	return offers
 }

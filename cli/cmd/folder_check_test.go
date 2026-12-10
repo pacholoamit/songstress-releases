@@ -144,13 +144,13 @@ func TestWithYesEveryAnswerIsShownAndTheInstallGoesOn(t *testing.T) {
 // user may (root, or the folder's owner), only for the music folder or a
 // folder in it, and only on a yes; then it checks again.
 func TestChmodIsOfferedOnlyWhenTheInstallerCanRunIt(t *testing.T) {
-	ask := &scriptedAsker{t: t, choices: []string{"Let everyone read it"}}
+	ask := &scriptedAsker{t: t, choices: []string{"Let every user on this machine read it"}}
 	r := newCheck(t, ask, answerLine(t, "permission.json"), answerLine(t, "ok.json"))
 	r.settle(t)
 	if r.script.Ran("chmod -R a+rX /srv/music") != 1 || r.script.Ran(probeCmd) != 2 {
 		t.Errorf("calls: %q", r.script.Calls)
 	}
-	mustSay(t, ask.offered[0][0], "Let everyone read it: run chmod -R a+rX /srv/music now (it only adds read access)")
+	mustSay(t, ask.offered[0][0], "Let every user on this machine read it: run chmod -R a+rX /srv/music now (it adds read access for all of them, and removes none)")
 
 	// Not the owner, not root: no chmod; the folder's owner is offered instead.
 	ask = &scriptedAsker{t: t, choices: []string{"Run Songstress as the folder's owner"}}
@@ -331,5 +331,48 @@ func TestARelabelIsKeptForItsFolder(t *testing.T) {
 		if a.MusicRelabel != want {
 			t.Errorf("%s: relabel %v", dir, a.MusicRelabel)
 		}
+	}
+}
+
+// answerAt is a real probe line about dir instead of /srv/music.
+func answerAt(t *testing.T, name, dir string) preflighttest.Reply {
+	r := answerLine(t, name)
+	r.Out = strings.ReplaceAll(r.Out, "/srv/music", dir)
+	return r
+}
+
+// chmod -R a+rX on a home folder itself, on /, or on a top-level folder makes
+// everything in it readable by everyone (keys, mail): the installer never
+// offers to run it there, for the owner or for root. It shows the server's
+// words, and offers another folder and, as it can, the folder's owner. A
+// music folder inside a home is still offered chmod.
+func TestChmodIsNeverOfferedOnASystemFolder(t *testing.T) {
+	for _, dir := range []string{"/home/ana", "/Users/ana", "/", "/srv"} {
+		for _, euid := range []int{1000, 0} {
+			ask := &scriptedAsker{t: t, choices: []string{"Go on"}}
+			r := newCheck(t, ask, answerAt(t, "permission.json", dir))
+			r.a.MusicDir, r.check.euid = dir, euid
+			r.settle(t)
+			offered := strings.Join(ask.offered[0], "|")
+			if strings.Contains(offered, "chmod") || r.script.Ran("chmod") != 0 {
+				t.Errorf("%s as %d: chmod offered: %q", dir, euid, ask.offered[0])
+			}
+			if !strings.Contains(offered, "Choose another music folder") ||
+				!strings.Contains(offered, "Run Songstress as the folder's owner: user 501, group 0") {
+				t.Errorf("%s as %d: offered %q", dir, euid, ask.offered[0])
+			}
+			mustSay(t, r.out.String(), dir+" is a system folder: the installer won't run chmod on it.")
+			mustSay(t, r.out.String(), "sudo chmod -R a+rX "+dir) // the server's words are still shown
+		}
+	}
+	ask := &scriptedAsker{t: t, choices: []string{"Let every user on this machine read it"}}
+	r := newCheck(t, ask, answerAt(t, "permission.json", "/home/ana/Music"), answerLine(t, "ok.json"))
+	r.a.MusicDir = "/home/ana/Music"
+	r.settle(t)
+	if r.script.Ran("chmod -R a+rX /home/ana/Music") != 1 {
+		t.Errorf("a music folder inside a home: %q", r.script.Calls)
+	}
+	if strings.Contains(strings.Join(ask.offered[0], "|"), "Choose another music folder") {
+		t.Errorf("another folder offered beside a chmod that may run: %q", ask.offered[0])
 	}
 }
