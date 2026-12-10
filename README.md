@@ -459,6 +459,7 @@ services:
       - /tmp:mode=1777,size=${SONGSTRESS_TMP_SIZE:-1536m}
     # the most memory Songstress may use (its /tmp counts too): at most about
     # three quarters of the memory Docker has
+    # 4g needs 5.3 GB for Docker (Docker Desktop's memory limit); with less, set SONGSTRESS_MEM_LIMIT in .env
     mem_limit: ${SONGSTRESS_MEM_LIMIT:-4g}
     restart: unless-stopped
 ```
