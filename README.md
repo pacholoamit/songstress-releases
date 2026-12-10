@@ -262,6 +262,12 @@ songstress install --yes --music-dir /srv/music
 anything is written: pick another with `--port` (the dashboard's) or
 `--voice-port` ([Jam voice](#jam-voice)'s).
 
+**Who Songstress runs as.** The container runs as you (your user and group
+ids), or, when you install as root, as the owner of your music folder.
+`--puid` and `--pgid` choose other ids, for example those of the user who owns
+a network share. A re-run keeps them, and also keeps a `PUID` or `PGID` you
+change in `.env` yourself.
+
 **Re-running is safe.** Run `songstress install` again to change an answer:
 your data, the admin sign-in and every generated password are kept, the
 earlier answers are the defaults, and settings you added to the generated

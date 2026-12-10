@@ -35,6 +35,7 @@ type installFlags struct {
 	Telemetry       bool
 	SongstressImage string
 	PublicURL       string
+	PUID, PGID      int
 }
 
 // installURL is the one-line installer: it fetches the newest CLI, which pins
@@ -91,6 +92,8 @@ kept by later re-runs.`,
 	c.Flags().BoolVar(&f.Telemetry, "telemetry", true, "share diagnostics, with each signed-in person's name, email, username, role and account ID, the server's ID and address, and each device's model, system, app version and IP address")
 	c.Flags().StringVar(&f.SongstressImage, "songstress-image", "", "override the pinned songstress image (testing)")
 	c.Flags().StringVar(&f.PublicURL, "public-url", "", "SONGSTRESS_PUBLIC_URL — where your proxy/tunnel serves Songstress, for emailed links")
+	c.Flags().IntVar(&f.PUID, "puid", 0, "run Songstress as this user id (PUID; default: you, or the music folder's owner when you install as root); a re-run keeps it")
+	c.Flags().IntVar(&f.PGID, "pgid", 0, "run Songstress with this group id (PGID; default: yours, or the music folder's group when you install as root); a re-run keeps it")
 	rootCmd.AddCommand(c)
 }
 
@@ -271,6 +274,9 @@ func (r *installRun) decide(f installFlags) (deploy.Answers, deploy.Secrets, err
 	if err != nil {
 		return a, given, err
 	}
+	if err := runAs(&a, f, r.prev, r.changed); err != nil {
+		return a, given, err
+	}
 	if err := busyPorts(a, ports); err != nil {
 		if !f.DryRun {
 			return a, given, fmt.Errorf("not installing: %w", err)
@@ -280,7 +286,7 @@ func (r *installRun) decide(f installFlags) (deploy.Answers, deploy.Secrets, err
 	if r.prev.Found() && r.prev.VoicePort() == 0 {
 		r.note(fmt.Sprintf("Jam voice gets a port of its own: UDP and TCP %d, beside the dashboard's", a.VoicePort))
 	}
-	if os.Getuid() == 0 && a.PUID != 0 {
+	if os.Getuid() == 0 && a.PUID != 0 && !a.RunAs {
 		r.note(fmt.Sprintf("running as root: the containers run as %d:%d, who owns %s", a.PUID, a.PGID, a.MusicDir))
 	} else if n := musicDirNote(a.MusicDir); n != "" {
 		r.warn(n)
@@ -416,6 +422,9 @@ func printSummary(out io.Writer, a deploy.Answers, o outcome) {
 	}
 	dim(voiceLine(a))
 	dim("  your library: " + a.MusicDir + " — the first scan starts by itself")
+	if line := runAsLine(a); line != "" {
+		dim(line)
+	}
 	if o.imports {
 		dim("  importing from your previous music server: Activity in the app shows it running, then its report")
 	}

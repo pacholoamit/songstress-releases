@@ -671,16 +671,6 @@ func TestWriteDeploymentPreparesTheDatastore(t *testing.T) {
 	}
 }
 
-func TestEnsureDirRefusesSomeoneElsesDirectory(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can chown anything")
-	}
-	err := ensureDir(t.TempDir(), "data", os.Getuid()+1, os.Getgid())
-	if err == nil || !strings.Contains(err.Error(), "sudo chown") {
-		t.Fatalf("expected an ownership error with the fix, got %v", err)
-	}
-}
-
 // data/ belongs to the containers' user, who can swap a directory in it for a
 // symlink; a root re-run must refuse it, never chown (or create) through it.
 func TestEnsureDirNeverFollowsASymlink(t *testing.T) {

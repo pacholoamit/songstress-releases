@@ -504,7 +504,7 @@ func ensureDir(root, rel string, uid, gid int) error {
 	if err := os.Lchown(dir, uid, gid); err == nil || !errors.Is(err, fs.ErrPermission) {
 		return err
 	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok && (int(st.Uid) != uid || int(st.Gid) != gid) {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && !dataDirUsable(int(st.Uid), int(st.Gid), uid, gid, os.Getuid()) {
 		return fmt.Errorf("%s is owned by %d:%d but the containers run as %d:%d — fix with: sudo chown %d:%d %s",
 			dir, st.Uid, st.Gid, uid, gid, uid, gid, dir)
 	}

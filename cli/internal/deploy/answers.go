@@ -55,6 +55,10 @@ type Answers struct {
 	// installer's own (Existing.OwnMemLimit).
 	MemLimit    string `json:"mem_limit,omitempty"`
 	MemLimitOwn bool   `json:"mem_limit_own,omitempty"`
+	// RunAs: PUID and PGID were chosen (--puid/--pgid, a hand edit of .env,
+	// or an answer to the folder check) rather than taken from whoever ran the
+	// installer, so a re-run keeps them, user 0 included.
+	RunAs bool `json:"run_as,omitempty"`
 }
 
 // KeepKeys are the hand-editable, non-secret .env keys a re-run carries over.
