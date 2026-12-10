@@ -189,6 +189,10 @@ type installRun struct {
 	pre           preflight.Result
 	// adminChosen / keptAdmin: how the summary describes the sign-in.
 	adminChosen, keptAdmin bool
+	// run runs the host's commands (Docker's); nil is preflight.DefaultRunner.
+	run preflight.Runner
+	// dockerMemory is the memory Docker has, in bytes (0 = it didn't say).
+	dockerMemory int64
 }
 
 func (r *installRun) note(line string) { fmt.Fprintln(r.out, ui.Styles.Dim.Render("• "+line)) }
@@ -197,6 +201,9 @@ func (r *installRun) warn(line string) { fmt.Fprintln(r.out, ui.Styles.Warn.Rend
 // prepare finds the install directory and what's already in it, picks the
 // image, and checks Docker — before a single question about the stack.
 func (r *installRun) prepare(f *installFlags) error {
+	if r.run == nil {
+		r.run = preflight.DefaultRunner
+	}
 	var err error
 	if r.m, err = deploy.LoadManifest(); err != nil {
 		return err
@@ -245,6 +252,12 @@ func (r *installRun) prepare(f *installFlags) error {
 		}
 		r.warn(r.pre.Problem.Error())
 	}
+	if r.pre.DockerOK {
+		r.dockerMemory = preflight.DockerMemory(r.run)
+	}
+	if w := memoryWarning(r.dockerMemory); w != "" {
+		r.warn(w)
+	}
 	return nil
 }
 
@@ -272,6 +285,7 @@ func (r *installRun) decide(f installFlags) (deploy.Answers, deploy.Secrets, err
 	} else if n := musicDirNote(a.MusicDir); n != "" {
 		r.warn(n)
 	}
+	a.MemLimit, a.MemLimitOwn = deploy.MemLimitFor(r.prev, r.dockerMemory)
 	given.Extra = providerOverrides(os.Getenv)
 	noteProviderOverrides(r.out, given.Extra)
 	s := deploy.MergeSecrets(r.prev.Secrets(), given)
@@ -324,6 +338,7 @@ func (r *installRun) apply(ctx context.Context, a deploy.Answers, s deploy.Secre
 	printSummary(r.out, a, outcome{
 		rerun: r.prev.Found(), keptAdmin: r.keptAdmin, imports: r.prev.HadMusicServer(),
 		adminChosen: r.adminChosen, lan: lanAddress(), defaultDir: a.InstallDir == defaultInstallDir(),
+		dockerMemory: r.dockerMemory,
 	})
 	return nil
 }
@@ -359,6 +374,8 @@ type outcome struct {
 	// defaultDir: the install is in the default directory, so a bare
 	// `songstress install` finds it again.
 	defaultDir bool
+	// dockerMemory is the memory Docker has, in bytes (0 = it didn't say).
+	dockerMemory int64
 }
 
 func printSummary(out io.Writer, a deploy.Answers, o outcome) {
@@ -407,6 +424,9 @@ func printSummary(out io.Writer, a deploy.Answers, o outcome) {
 		again += " --install-dir " + a.InstallDir
 	}
 	dim("  files + songstress.lock.json in " + a.InstallDir + " — re-run `" + again + "` to change anything")
+	for _, line := range memoryLines(a, o.dockerMemory, env, again) {
+		dim(line)
+	}
 	dim("  to update Songstress later, run the installer again (it fetches the newest CLI, then this setup):")
 	dim("            curl -fsSL " + installURL + " | sh")
 	// Access networking is the operator's own; point them at the one setting

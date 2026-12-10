@@ -49,6 +49,12 @@ type Answers struct {
 	// container reads it, read-only, for its first start's import. Found on
 	// disk at every run, never persisted.
 	ImportData bool `json:"-"`
+	// MemLimit is the SONGSTRESS_MEM_LIMIT written to .env ("" writes none):
+	// the one that fits the memory Docker has (MemCeiling), or the person's own
+	// (MemLimitOwn). The lock keeps it, so a re-run tells a hand edit from the
+	// installer's own (Existing.OwnMemLimit).
+	MemLimit    string `json:"mem_limit,omitempty"`
+	MemLimitOwn bool   `json:"mem_limit_own,omitempty"`
 }
 
 // KeepKeys are the hand-editable, non-secret .env keys a re-run carries over.

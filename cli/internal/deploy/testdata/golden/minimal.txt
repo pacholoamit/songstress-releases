@@ -16,6 +16,11 @@ SONGSTRESS_PORT=8090
 VOICE_PORT=8093
 ENABLE_TELEMETRY=true
 
+# ── memory ───────────────────────────────────────────────────────────────────
+# The most memory Songstress may use: three quarters of the memory Docker has,
+# at most 4g. Change it here and re-run the installer: it keeps yours.
+SONGSTRESS_MEM_LIMIT=4g
+
 # ── app admin (sign-in for web, desktop & mobile) ────────────────────────────
 SONGSTRESS_ADMIN_EMAIL=a@b.c
 SONGSTRESS_ADMIN_PASSWORD=sct.admin.7f3k
@@ -26,7 +31,7 @@ SONGSTRESS_ADMIN_PASSWORD=sct.admin.7f3k
 SONGSTRESS_PUBLIC_URL=
 
 # ── your settings ────────────────────────────────────────────────────────────
-# Add any of the README's "Settings" below (LOG_LEVEL, SONGSTRESS_MEM_LIMIT,
+# Add any of the README's "Settings" below (LOG_LEVEL, SONGSTRESS_TMP_SIZE,
 # SPOTIFY_CLIENT_ID, …); a re-run writes them back unchanged.
 
 ### file: compose.yaml

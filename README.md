@@ -214,6 +214,14 @@ On TrueNAS SCALE, run it as root and keep the install on a pool dataset (for
 example `--install-dir /mnt/tank/apps/songstress`): TrueNAS doesn't keep the
 boot drive's files across system updates.
 
+**Memory.** The installer gives Songstress a memory ceiling of about three
+quarters of the memory Docker has, at most `4g` (`SONGSTRESS_MEM_LIMIT` in the
+install's `.env`). On Docker Desktop, Docker has what its Settings ▸ Resources
+give it, not all of the computer's memory. So at the ceiling the system stops a
+process inside Songstress, which starts again, rather than whatever is largest
+on the machine. With less than 2 GB, a large first import may not finish: the
+installer says so before it starts anything, and goes on.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/pacholoamit/songstress-releases/main/install.sh | sh
 ```
@@ -527,8 +535,11 @@ when it starts for the first time; from then on you change them in the app.
 | `SONGSTRESS_MEM_LIMIT` / `SONGSTRESS_TMP_SIZE` / `SONGSTRESS_CPUS` | `4g` / `1536m` / `0` | Songstress's memory ceiling, the size of its `/tmp` (memory, counted inside that ceiling), and a CPU cap (`0` = none, and never more CPUs than the host has). On a busy server raise the first two together. Applied by the installer's compose. |
 | `GLUETUN_MEM_LIMIT` / `GLUETUN_CPUS` | `256m` / `0` | The same for the VPN container. |
 
-To raise a ceiling, add the variable to `.env`, then re-run `songstress install`
-(or `docker compose up -d`). For example, a busy server might use
+To raise a ceiling, set the variable in `.env`, then re-run `songstress install`
+(or `docker compose up -d`): a re-run keeps a `SONGSTRESS_MEM_LIMIT` you set. The
+installer writes one itself, about three quarters of the memory Docker has, at
+most `4g`, and works it out again at each re-run until you set your own; delete
+the line to hand it back. For example, a busy server might use
 `SONGSTRESS_MEM_LIMIT=6g` and `SONGSTRESS_TMP_SIZE=2g`. Keep `/tmp` well
 inside the memory cap, because it is memory too.
 
