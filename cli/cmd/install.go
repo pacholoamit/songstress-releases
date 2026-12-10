@@ -57,9 +57,10 @@ dashboard and the acquisition worker. It publishes two ports: the dashboard's
 (--port) and Jam voice's (--voice-port, UDP and the same TCP port), where
 people in a Jam talk to each other. Re-running is safe: passwords, keys and
 your data are kept, the earlier answers are the defaults, and the files a
-re-run replaces are kept in previous/. Success means the server answers, its
-worker reports in, and it serves your library itself — not just that a
-container started.
+re-run replaces are kept in previous/. Before anything is written, the image
+checks that it can read your music folder, as the user it will run as
+(--puid, --pgid). Success means the server answers, its worker reports in,
+and it serves your library itself — not just that a container started.
 
 Acquisition providers work out of the box. To override one of the image's
 built-in keys, set SONGSTRESS_COMMUNITY_API_KEY, SONGSTRESS_QOBUZ_APP_ID or
@@ -277,6 +278,7 @@ func (r *installRun) decide(f installFlags) (deploy.Answers, deploy.Secrets, err
 	if err := runAs(&a, f, r.prev, r.changed); err != nil {
 		return a, given, err
 	}
+	keepRelabel(&a, r.prev)
 	if err := busyPorts(a, ports); err != nil {
 		if !f.DryRun {
 			return a, given, fmt.Errorf("not installing: %w", err)
@@ -305,6 +307,9 @@ func (r *installRun) decide(f installFlags) (deploy.Answers, deploy.Secrets, err
 
 // apply writes the deployment, brings it up and proves it works.
 func (r *installRun) apply(ctx context.Context, a deploy.Answers, s deploy.Secrets) error {
+	if err := r.checkFolder(&a); err != nil {
+		return err
+	}
 	rendered, err := deploy.Generate(a, s, r.m)
 	if err != nil {
 		return err

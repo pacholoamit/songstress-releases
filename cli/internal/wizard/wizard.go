@@ -105,22 +105,44 @@ func runForm(groups ...*huh.Group) error {
 }
 
 func basicsGroup(a *deploy.Answers) *huh.Group {
-	return huh.NewGroup(
-		huh.NewInput().
-			Title("Music library path").
-			Description("Your music folder. Songstress writes to it only when you download or upgrade music.").
-			Value(&a.MusicDir).
-			Validate(func(p string) error {
-				abs, err := deploy.AbsPath(p)
-				if err != nil {
-					return err
-				}
-				if st, err := os.Stat(abs); err != nil || !st.IsDir() {
-					return fmt.Errorf("not a directory: %s", abs)
-				}
-				return nil
-			}),
-	)
+	return huh.NewGroup(musicDirInput(&a.MusicDir))
+}
+
+func musicDirInput(dir *string) *huh.Input {
+	return huh.NewInput().
+		Title("Music library path").
+		Description("Your music folder. Songstress writes to it only when you download or upgrade music.").
+		Value(dir).
+		Validate(func(p string) error {
+			abs, err := deploy.AbsPath(p)
+			if err != nil {
+				return err
+			}
+			if st, err := os.Stat(abs); err != nil || !st.IsDir() {
+				return fmt.Errorf("not a directory: %s", abs)
+			}
+			return nil
+		})
+}
+
+// AskMusicDir asks for the music folder again, checked as the first time.
+func AskMusicDir(current string) (string, error) {
+	dir := current
+	if err := runForm(huh.NewGroup(musicDirInput(&dir))); err != nil {
+		return "", err
+	}
+	return deploy.AbsPath(dir)
+}
+
+// Choose asks one question and returns the index of the option chosen.
+func Choose(title string, options []string) (int, error) {
+	choice := 0
+	opts := make([]huh.Option[int], len(options))
+	for i, o := range options {
+		opts[i] = huh.NewOption(o, i)
+	}
+	err := runForm(huh.NewGroup(huh.NewSelect[int]().Title(title).Options(opts...).Value(&choice)))
+	return choice, err
 }
 
 func componentsGroup(st *state) *huh.Group {

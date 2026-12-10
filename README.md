@@ -233,9 +233,11 @@ That's it. The line installs the `songstress` CLI (into `~/.local/bin`, or
    music is;
 2. checks Docker and your ports, and asks what you want: VPN egress for
    downloads, your admin email;
-3. generates compose files pinned to tested image versions, with generated
+3. pulls the image, and with it checks that Songstress can read your music
+   folder ([the folder check](#the-folder-check));
+4. generates compose files pinned to tested image versions, with generated
    secrets kept in a `.env` only you can read;
-4. pulls the image and brings Songstress up: one container that is the music
+5. brings Songstress up: one container that is the music
    server (it scans, streams and transcodes your library), its datastore, the
    dashboard and the acquisition worker. It reports success only when the
    server answers, its worker has reported in, and it serves your library
@@ -299,6 +301,28 @@ workflow](.github/workflows/cli.yml) with `CGO_ENABLED=0 -trimpath` (build it
 yourself and compare), every download is sha256-verified by
 [`install.sh`](install.sh), and the generated compose files are plain YAML you
 can read before ever running `docker compose up`.
+
+### The folder check
+
+Before anything is written, the installer runs Songstress's own check of your
+music folder. It runs in a throwaway container with the folder read-only and no
+network, as the user Songstress will run as. If Songstress can't read the
+folder, or finds nothing in it to play, you see Songstress's own words: what is
+wrong, and how to fix it. The installer then offers what it can do itself, each
+only if you say yes:
+
+- let every user read the folder (`chmod -R a+rX`), when you own it or install
+  as root;
+- run Songstress as the folder's owner, as the owner of a network share, or as
+  user 0 in rootless Docker;
+- add `:z` to the music line for SELinux, never for a system folder like
+  `/home`;
+- choose another folder.
+
+You can also fix it yourself and check again, or go on without fixing it.
+Songstress then starts anyway, and says the same in the app until it can read
+the folder. With `--yes` nothing is asked: the installer says what it found,
+and goes on. Songstress releases from before the check are not checked.
 
 ### Networking is up to you
 

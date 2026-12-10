@@ -1,0 +1,181 @@
+// Package probe asks the Songstress image whether it can read the music
+// folder, before the first start: it runs the image's own check
+// (`songstress-library-access probe`) in a throwaway container and reads its
+// one-line answer. The words in the answer are the server's, and reach the
+// person unchanged.
+package probe
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/pacholoamit/songstress-releases/cli/internal/preflight"
+)
+
+// Kind is what came back.
+type Kind int
+
+const (
+	// Answered: the probe answered (readable or not).
+	Answered Kind = iota
+	// Unsupported: the image has no probe (before the release that added it);
+	// nothing can be said about the folder, and nothing is.
+	Unsupported
+	// Failed: the check could not run, or answered in a way that can't be
+	// trusted. The folder is neither readable nor unreadable as far as the
+	// installer knows.
+	Failed
+)
+
+// Facts are the probe's facts the installer acts on (it sends more).
+type Facts struct {
+	// Fix names the remedy: none, chmod, music_dir, volume, selinux_label,
+	// privacy, share_uid, share_owner, share_export, remount, puid_root,
+	// real_folder, look, or one a newer server adds.
+	Fix string `json:"fix"`
+	// AfterFix: check_again or restart.
+	AfterFix string `json:"after_fix"`
+	// HostFolder is the folder that couldn't be read, by its path on this
+	// machine ("" when the probe can't tell).
+	HostFolder string `json:"host_folder"`
+	// OwnerUID / OwnerGID own that folder (nil when unknown).
+	OwnerUID *int   `json:"owner_uid"`
+	OwnerGID *int   `json:"owner_gid"`
+	Mode     string `json:"mode"`
+}
+
+// User is who the probe checked as: the user Songstress would run as.
+type User struct {
+	UID int    `json:"uid"`
+	GID int    `json:"gid"`
+	Why string `json:"why"`
+}
+
+// Answer is the probe's one line.
+type Answer struct {
+	Code     string `json:"code"`
+	Facts    Facts  `json:"facts"`
+	Headline string `json:"headline"`
+	Sentence string `json:"sentence"`
+	Action   string `json:"action"`
+	User     User   `json:"user"`
+}
+
+// Readable: Songstress can read the folder.
+func (a Answer) Readable() bool { return a.Code == "ok" }
+
+// Result is one check.
+type Result struct {
+	Kind   Kind
+	Answer Answer // when Answered
+	Detail string // when Failed: what went wrong, in Docker's or the probe's words
+}
+
+// Request is what to check, and as whom.
+type Request struct {
+	Image    string
+	MusicDir string // the music folder on this machine
+	// PUID / PGID are the ids .env gives Songstress, so the check is the
+	// start's own.
+	PUID, PGID int
+	// Relabel mounts the folder with :z (SELinux), as compose will.
+	Relabel bool
+}
+
+// usage is what the image's program prints for a command it doesn't know:
+// images from v0.45.0 up to the probe's release have the program but not the
+// probe, and exit 2 with it.
+const usage = "usage: library_access start | check <folder>..."
+
+// program is the image's folder check, also its --entrypoint.
+const program = "songstress-library-access"
+
+// Args are `docker`'s arguments for the check: a throwaway container with no
+// network, the music folder read-only, as the run user.
+func (r Request) Args() []string {
+	mount := r.MusicDir + ":/music:ro"
+	if r.Relabel {
+		mount += ",z"
+	}
+	return []string{"run", "--rm", "--network", "none", "-v", mount,
+		"-e", fmt.Sprintf("PUID=%d", r.PUID), "-e", fmt.Sprintf("PGID=%d", r.PGID),
+		"-e", "SONGSTRESS_MUSIC_HOST_DIR=" + r.MusicDir,
+		"--entrypoint", program, r.Image, "probe", "/music"}
+}
+
+// Run runs the check.
+func Run(run preflight.Runner, r Request) Result {
+	return Parse(run("docker", r.Args()...))
+}
+
+// Parse reads what the check printed (Docker's lines and the probe's,
+// together) and how it exited. An answer is a line of JSON with a code and a
+// headline, and an exit status that agrees with it (0 for ok, 1 otherwise);
+// the program's usage with status 2, or Docker not finding the program (127),
+// is an image without the probe; anything else could not run.
+func Parse(out string, err error) Result {
+	code, coded := exitCode(err)
+	if !coded && err != nil {
+		return failed(out, err)
+	}
+	if code == 2 && strings.Contains(out, usage) ||
+		code == 127 && strings.Contains(out, program) {
+		return Result{Kind: Unsupported}
+	}
+	a, ok := answerIn(out)
+	switch {
+	case !ok:
+		return failed(out, err)
+	case a.Readable() && code != 0:
+		return Result{Kind: Failed, Detail: fmt.Sprintf("the check said ok, but exited with status %d", code)}
+	case !a.Readable() && code != 1:
+		return Result{Kind: Failed, Detail: fmt.Sprintf("the check found a problem, but exited with status %d", code)}
+	}
+	return Result{Kind: Answered, Answer: a}
+}
+
+// exitCode is err's exit status (0 for nil); coded is false for an error
+// that has none (Docker itself couldn't be started).
+func exitCode(err error) (code int, coded bool) {
+	if err == nil {
+		return 0, true
+	}
+	var e interface{ ExitCode() int }
+	if errors.As(err, &e) {
+		return e.ExitCode(), true
+	}
+	return 0, false
+}
+
+// answerIn finds the probe's line among the output's.
+func answerIn(out string) (Answer, bool) {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var a Answer
+		if json.Unmarshal([]byte(line), &a) == nil && a.Code != "" && a.Headline != "" {
+			return a, true
+		}
+	}
+	return Answer{}, false
+}
+
+// failed says what went wrong: the output's last line (a crash's error is
+// last), else the error.
+func failed(out string, err error) Result {
+	detail := "the check printed nothing"
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if last := strings.TrimSpace(lines[len(lines)-1]); last != "" {
+		detail = last
+	} else if err != nil {
+		detail = err.Error()
+	}
+	if len(detail) > 300 {
+		detail = detail[:300] + "…"
+	}
+	return Result{Kind: Failed, Detail: detail}
+}

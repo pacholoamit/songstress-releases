@@ -113,7 +113,7 @@ services:
 {{- end }}
     volumes:
       - ./data:/pb/pb_data
-      - ${MUSIC_DIR}:/music
+      - ${MUSIC_DIR}:/music{{ if .MusicRelabel }}:z{{ end }}
 {{- if .ImportData }}
       # Outside the datastore: the container's start hands /pb/pb_data to its
       # user, which a read-only mount inside it would fail.

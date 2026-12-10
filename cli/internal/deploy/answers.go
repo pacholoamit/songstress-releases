@@ -59,6 +59,10 @@ type Answers struct {
 	// or an answer to the folder check) rather than taken from whoever ran the
 	// installer, so a re-run keeps them, user 0 included.
 	RunAs bool `json:"run_as,omitempty"`
+	// MusicRelabel mounts the music folder with :z, so SELinux lets containers
+	// read it: chosen when the folder check found SELinux in the way. A re-run
+	// keeps it for the same folder.
+	MusicRelabel bool `json:"music_relabel,omitempty"`
 }
 
 // KeepKeys are the hand-editable, non-secret .env keys a re-run carries over.

@@ -54,3 +54,18 @@ func TestEnvWritesAChosenRunUser(t *testing.T) {
 		t.Error("the default run user isn't said to be chosen")
 	}
 }
+
+// :z reaches the music line only when chosen.
+func TestComposeRelabelsTheMusicFolderWhenChosen(t *testing.T) {
+	m, _ := LoadManifest()
+	a := baseAnswers()
+	a.MusicRelabel = true
+	r, err := Generate(a, fixedSecrets(), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, string(r.Files["compose.yaml"]), "- ${MUSIC_DIR}:/music:z\n")
+	a.MusicRelabel = false
+	r, _ = Generate(a, fixedSecrets(), m)
+	mustContain(t, string(r.Files["compose.yaml"]), "- ${MUSIC_DIR}:/music\n")
+}
