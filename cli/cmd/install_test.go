@@ -475,8 +475,25 @@ func TestMusicDirNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(ro, 0o755) })
-	if n := musicDirNote(ro); !strings.Contains(n, "isn't writable") {
+	n := musicDirNote(ro)
+	if !strings.Contains(n, "isn't writable") {
 		t.Fatalf("a read-only library should be noted: %q", n)
+	}
+	// What Songstress can read is the folder check's to say, from a read
+	// inside the image, never this host-side look's.
+	for _, never := range []string{"can play", "can read", "Songstress can"} {
+		if strings.Contains(n, never) {
+			t.Errorf("the note says %q: %q", never, n)
+		}
+	}
+	// A folder this user can't even open: the folder check speaks to it.
+	closed := t.TempDir()
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o755) })
+	if n := musicDirNote(closed); n != "" {
+		t.Errorf("a folder no one may open got a writing note: %q", n)
 	}
 }
 

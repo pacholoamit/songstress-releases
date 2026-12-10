@@ -39,6 +39,12 @@ disk, and `SONGSTRESS_MUSIC_HOST_DIR=/srv/music`.
   - `share_down`: EIO on nfs4.
   - `host_privacy`: EPERM on Docker Desktop's fakeowner.
 
+**`docker_mount_refused.txt`: Docker, not the probe.** What `docker run` printed
+for the check on Docker Desktop for Mac when the music folder had mode 000: the
+daemon refused to mount it, so the probe never ran, and Docker exited 126. The
+folder's path was then replaced with `/Volumes/Music/m000`; nothing else was
+changed.
+
 The answers of an image that has no probe are not files: they are in
 `probe_test.go`. v0.45.0 to v0.57.0 print the program's usage and exit 2; this
 was taken by running v0.57.0's `library_access.py` with `probe /music`. Before

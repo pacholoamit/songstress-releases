@@ -27,6 +27,11 @@ const (
 	// trusted. The folder is neither readable nor unreadable as far as the
 	// installer knows.
 	Failed
+	// Refused: Docker refused to mount the music folder, so the check's
+	// container never started: Docker can't open the folder, and Songstress,
+	// started the same way, can't start with it. Docker Desktop does this
+	// for a folder its file sharing may not open (a mode-000 folder on a Mac).
+	Refused
 )
 
 // Facts are the probe's facts the installer acts on (it sends more).
@@ -70,7 +75,9 @@ func (a Answer) Readable() bool { return a.Code == "ok" }
 type Result struct {
 	Kind   Kind
 	Answer Answer // when Answered
-	Detail string // when Failed: what went wrong, in Docker's or the probe's words
+	// Detail, when Failed: what went wrong, in Docker's or the probe's words;
+	// when Refused: Docker's reason ("permission denied", say).
+	Detail string
 }
 
 // Request is what to check, and as whom.
@@ -113,12 +120,18 @@ func Run(run preflight.Runner, r Request) Result {
 // Parse reads what the check printed (Docker's lines and the probe's,
 // together) and how it exited. An answer is a line of JSON with a code and a
 // headline, and an exit status that agrees with it (0 for ok, 1 otherwise);
-// the program's usage with status 2, or Docker not finding the program (127),
-// is an image without the probe; anything else could not run.
+// Docker refusing to mount the folder is the answer that Docker can't open
+// it; the program's usage with status 2, or Docker not finding the program
+// (127), is an image without the probe; anything else could not run.
 func Parse(out string, err error) Result {
 	code, coded := exitCode(err)
 	if !coded && err != nil {
 		return failed(out, err)
+	}
+	if code != 0 {
+		if reason, ok := mountRefused(out); ok {
+			return Result{Kind: Refused, Detail: reason}
+		}
 	}
 	if code == 2 && strings.Contains(out, usage) ||
 		code == 127 && strings.Contains(out, program) {
@@ -164,15 +177,65 @@ func answerIn(out string) (Answer, bool) {
 	return Answer{}, false
 }
 
-// failed says what went wrong: the output's last line (a crash's error is
-// last), else the error.
+// Docker's words when it won't mount a folder, the smallest parts that stay
+// the same: the daemon's ("error while creating mount source path '<dir>':
+// mkdir <dir>: permission denied", which Docker Desktop for Mac gives a
+// folder its file sharing can't open), and Docker Desktop's own for a folder
+// outside its file sharing ("Mounts denied: The path <dir> is not shared from
+// the host and is not known to Docker. …"), which a Refused's Detail then
+// starts with.
+const (
+	mountSourceError = "error while creating mount source path "
+	MountsDenied     = "Mounts denied:"
+)
+
+// mountRefused finds Docker refusing the folder in out, and its reason.
+func mountRefused(out string) (reason string, ok bool) {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, mountSourceError) {
+			return strings.TrimSpace(line[strings.LastIndex(line, ": ")+2:]), true
+		}
+	}
+	if i := strings.Index(out, MountsDenied); i >= 0 {
+		said := strings.Join(strings.Fields(out[i:]), " ")
+		if end := strings.Index(said, ". "); end >= 0 {
+			said = said[:end+1]
+		}
+		return said, true
+	}
+	return "", false
+}
+
+// daemonSays marks the line where Docker's daemon says why it refused.
+const daemonSays = "Error response from daemon: "
+
+// dockerHint is the line Docker prints last after any refusal
+// ("Run 'docker run --help' for more information"): never a reason.
+func dockerHint(line string) bool {
+	return strings.HasPrefix(line, "Run 'docker") && strings.HasSuffix(line, "for more information")
+}
+
+// failed says what went wrong: the daemon's own reason when Docker refused
+// the container, else the output's last line (a crash's error is last) that
+// isn't Docker's usage hint, else the error.
 func failed(out string, err error) Result {
-	detail := "the check printed nothing"
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if last := strings.TrimSpace(lines[len(lines)-1]); last != "" {
-		detail = last
-	} else if err != nil {
+	detail := ""
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		line = strings.TrimSpace(line)
+		if i := strings.Index(line, daemonSays); i >= 0 {
+			detail = line[i+len(daemonSays):]
+			break
+		}
+		if line != "" && !dockerHint(line) {
+			detail = line
+		}
+	}
+	switch {
+	case detail != "":
+	case err != nil:
 		detail = err.Error()
+	default:
+		detail = "the check printed nothing"
 	}
 	if len(detail) > 300 {
 		detail = detail[:300] + "…"

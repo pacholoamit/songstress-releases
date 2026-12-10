@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -63,6 +64,8 @@ type folderCheck struct {
 	euid  int
 	// owner is the owner of a folder on this machine.
 	owner func(path string) (uid int, ok bool)
+	// mac: Docker here is Docker Desktop for Mac.
+	mac bool
 }
 
 // offer is one thing the installer can do about an answer.
@@ -81,18 +84,24 @@ func (c *folderCheck) settle(a *deploy.Answers) error {
 	for {
 		res := probe.Run(c.run, probe.Request{Image: c.image, MusicDir: a.MusicDir, PUID: a.PUID, PGID: a.PGID,
 			Relabel: a.MusicRelabel})
+		var again bool
+		var err error
 		switch {
 		case res.Kind == probe.Unsupported:
 			return nil
 		case res.Kind == probe.Failed:
 			c.say(ui.Styles.Warn.Render, fmt.Sprintf(couldNotRun, strings.TrimSuffix(res.Detail, ".")))
 			return nil
+		case res.Kind == probe.Refused:
+			c.showRefused(a.MusicDir, res.Detail)
+			again, err = c.act(a, func() []offer { return c.refusedOffers(*a, res.Detail) }, true)
 		case res.Answer.Readable():
 			c.say(ui.Styles.Ok.Render, res.Answer.Headline)
 			return nil
+		default:
+			c.show(res.Answer)
+			again, err = c.act(a, func() []offer { return c.offers(*a, res.Answer) }, false)
 		}
-		c.show(res.Answer)
-		again, err := c.act(a, res.Answer)
 		if err != nil || !again {
 			return err
 		}
@@ -109,18 +118,28 @@ func (c *folderCheck) show(ans probe.Answer) {
 	}
 }
 
-// act asks what to do, and does it; again is whether to check again.
-func (c *folderCheck) act(a *deploy.Answers, ans probe.Answer) (again bool, err error) {
+// act asks what to do about a folder Songstress can't use, with the fixes
+// fixes makes, and does it; again is whether to check again. refused: Docker
+// refused the folder, so Songstress can't start with it: --yes stops, and
+// going on says so.
+func (c *folderCheck) act(a *deploy.Answers, fixes func() []offer, refused bool) (again bool, err error) {
+	goOnLabel, goingOnLine := goOn, goingOn
+	if refused {
+		goOnLabel, goingOnLine = goOnRefused, goingOnRefused
+	}
 	if c.ask == nil {
+		if refused {
+			return false, errFolderRefused
+		}
 		c.say(ui.Styles.Dim.Render, goingOnYes)
 		return false, nil
 	}
-	offers := c.offers(*a, ans)
+	offers := fixes()
 	options := make([]string, 0, len(offers)+2)
 	for _, o := range offers {
 		options = append(options, o.label)
 	}
-	i, err := c.ask.choose(askTitle, append(options, checkAgain, goOn))
+	i, err := c.ask.choose(askTitle, append(options, checkAgain, goOnLabel))
 	switch {
 	case err != nil:
 		return false, err
@@ -132,7 +151,7 @@ func (c *folderCheck) act(a *deploy.Answers, ans probe.Answer) (again bool, err 
 	case i == len(offers):
 		return true, nil
 	}
-	c.say(ui.Styles.Dim.Render, goingOn)
+	c.say(ui.Styles.Dim.Render, goingOnLine)
 	return false, nil
 }
 
@@ -181,12 +200,7 @@ func (c *folderCheck) permissionOffers(a deploy.Answers, ans probe.Answer) []off
 		}
 		c.say(ui.Styles.Warn.Render, fmt.Sprintf(systemNoMod, named))
 	case dir != "" && within(dir, a.MusicDir) && c.mayChmod(dir):
-		offers = append(offers, offer{fmt.Sprintf(chmodOffer, dir), func(*deploy.Answers) error {
-			if out, err := c.run("chmod", "-R", "a+rX", dir); err != nil {
-				return fmt.Errorf(chmodFailed, firstLine(out, err))
-			}
-			return nil
-		}})
+		offers = append(offers, c.chmodOffer(dir))
 	}
 	uid, gid := ans.Facts.OwnerUID, ans.Facts.OwnerGID
 	if uid != nil && gid != nil && *uid != 0 && *uid != ans.User.UID {
@@ -196,6 +210,16 @@ func (c *folderCheck) permissionOffers(a deploy.Answers, ans probe.Answer) []off
 		offers = append(offers, offer{anotherDir, c.newFolder})
 	}
 	return offers
+}
+
+// chmodOffer runs chmod -R a+rX on dir.
+func (c *folderCheck) chmodOffer(dir string) offer {
+	return offer{fmt.Sprintf(chmodOffer, dir), func(*deploy.Answers) error {
+		if out, err := c.run("chmod", "-R", "a+rX", dir); err != nil {
+			return fmt.Errorf(chmodFailed, firstLine(out, err))
+		}
+		return nil
+	}}
 }
 
 func (c *folderCheck) mayChmod(dir string) bool {
@@ -286,7 +310,8 @@ func (r *installRun) checkFolder(a *deploy.Answers) error {
 	if err != nil || !present {
 		return err
 	}
-	c := &folderCheck{out: r.out, run: r.run, image: r.image, euid: os.Geteuid(), owner: fileOwnerUID}
+	c := &folderCheck{out: r.out, run: r.run, image: r.image, euid: os.Geteuid(), owner: fileOwnerUID,
+		mac: runtime.GOOS == "darwin"}
 	if r.prompt {
 		c.ask = wizardAsker{}
 	}

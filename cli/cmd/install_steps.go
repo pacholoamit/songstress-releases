@@ -351,13 +351,24 @@ func fileOwner(uid, gid int, musicDir string) (int, int) {
 }
 
 // musicDirNote warns when this user can't write to the music library: the
-// containers run as this user, and downloads and upgrades write there.
+// containers run as this user, and downloads and upgrades write there. It
+// says nothing of reading, which only the folder check, reading as Songstress
+// will, can say; and nothing at all of a folder this user can't open either,
+// which the folder check speaks to.
 func musicDirNote(dir string) string {
 	if dir == "" || syscall.Access(dir, 2 /* W_OK */) == nil {
 		return ""
 	}
-	return fmt.Sprintf("%s isn't writable by uid %d: Songstress can play it, but downloads and upgrades into it will fail until it is",
-		dir, os.Getuid())
+	f, err := os.Open(dir)
+	if err != nil {
+		return ""
+	}
+	_, err = f.Readdirnames(1)
+	f.Close()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return ""
+	}
+	return fmt.Sprintf("%s isn't writable by uid %d: downloads and upgrades into it will fail until it is", dir, os.Getuid())
 }
 
 // overlays are the generated compose files a component adds; one left from an

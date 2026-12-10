@@ -146,6 +146,49 @@ func TestAProbeThatCrashesOrPrintsJunkCouldNotRun(t *testing.T) {
 	}
 }
 
+// Docker Desktop refuses to mount a folder it can't open, so the check's
+// container never starts (testdata/docker_mount_refused.txt is what Docker
+// printed on a Mac for a mode-000 folder, exit 126). That is the answer
+// "Docker can't open this folder", with Docker's reason, and never its usage
+// hint.
+func TestDockerRefusingTheFolderIsAnAnswer(t *testing.T) {
+	cases := map[string]struct {
+		out    string
+		code   int
+		reason string
+	}{
+		"mode 000 on Docker Desktop for Mac (run)": {fixture(t, "docker_mount_refused.txt"), 126, "permission denied"},
+		// Not run: the same daemon line, with the reason a refusal by macOS's
+		// privacy settings gives.
+		"macOS privacy (not run)": {"docker: Error response from daemon: error while creating mount source path '/host_mnt/Users/ana/Music': mkdir /host_mnt/Users/ana/Music: operation not permitted\n\nRun 'docker run --help' for more information",
+			126, "operation not permitted"},
+		// Not run: Docker Desktop's words for a folder outside its file
+		// sharing (named in Docker's documentation).
+		"not shared (not run)": {"docker: Error response from daemon: Mounts denied: \nThe path /opt/music is not shared from the host and is not known to Docker.\nYou can configure shared paths from Docker -> Preferences... -> Resources -> File Sharing.\n\nRun 'docker run --help' for more information",
+			125, "Mounts denied: The path /opt/music is not shared from the host and is not known to Docker."},
+	}
+	for name, c := range cases {
+		got := Parse(c.out, exit(c.code))
+		if got.Kind != Refused || got.Detail != c.reason {
+			t.Errorf("%s: %v %q, want Refused %q", name, got.Kind, got.Detail, c.reason)
+		}
+	}
+}
+
+// A check whose container Docker couldn't start for another reason says
+// Docker's own reason, the daemon's line, not the usage hint printed last.
+func TestACheckDockerCouldNotStartSaysDockersReason(t *testing.T) {
+	out := "docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: cgroup: memory limit too low: unknown\n\nRun 'docker run --help' for more information"
+	got := Parse(out, exit(125))
+	if want := "failed to create task for container: failed to create shim task: OCI runtime create failed: cgroup: memory limit too low: unknown"; got.Kind != Failed || got.Detail != want {
+		t.Errorf("%v %q, want Failed %q", got.Kind, got.Detail, want)
+	}
+	got = Parse("docker: invalid reference format.\n\nRun 'docker run --help' for more information", exit(125))
+	if got.Kind != Failed || got.Detail != "docker: invalid reference format." {
+		t.Errorf("no daemon line: %v %q", got.Kind, got.Detail)
+	}
+}
+
 // The check runs the image's probe in a throwaway container, with the music
 // folder read-only, as the user Songstress will run as, and with no network.
 func TestTheCheckRunsTheProbeInAThrowawayContainer(t *testing.T) {
