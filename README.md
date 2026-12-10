@@ -374,6 +374,10 @@ MUSIC_DIR=/path/to/your/music
 # recommended
 TZ=UTC
 
+# who Songstress runs as: left out, your music folder's owner
+# PUID=1000
+# PGID=1000
+
 # accounts — invite-only (see "Accounts & invites"). Set this pair to pick your
 # operator sign-in; leave empty to create the admin in-app on first connect.
 SONGSTRESS_ADMIN_EMAIL=
@@ -405,8 +409,9 @@ services:
     container_name: songstress
     env_file: .env
     environment:
-      - PUID=1000
-      - PGID=1000
+      # your music folder's path on this machine, so Songstress names it as
+      # you know it when it can't read it
+      - SONGSTRESS_MUSIC_HOST_DIR=${MUSIC_DIR}
     ports:
       - "8090:8090"
       # Jam voice, and the same TCP port for networks that block UDP: the
@@ -417,7 +422,10 @@ services:
       - ./data:/pb/pb_data
       - ${MUSIC_DIR}:/music
     tmpfs:
-      - /tmp:mode=1777
+      - /tmp:mode=1777,size=${SONGSTRESS_TMP_SIZE:-1536m}
+    # the most memory Songstress may use (its /tmp counts too): at most about
+    # three quarters of the memory Docker has
+    mem_limit: ${SONGSTRESS_MEM_LIMIT:-4g}
     restart: unless-stopped
 ```
 
@@ -520,6 +528,7 @@ when it starts for the first time; from then on you change them in the app.
 | `TRANSCODE_LIVE_STREAM` / `TRANSCODE_LIVE_MAX` | `1` / `8` | A transcoded stream not cached yet plays while the server encodes it, up to `TRANSCODE_LIVE_MAX` at a time. `0` waits for the whole encode instead. |
 | `TRANSCODE_EXACT` | `0` | `1` sends the iPhone its MP3 at an exact length as it encodes, instead of after the whole encode. |
 | `ARTWORK_CACHE_MB` | `2048` | How much disk resized covers may take, in MB; the oldest go first past it. |
+| `GOMEMLIMIT` | half the memory ceiling | How much memory the music server keeps before it frees what it no longer needs. Unset, Songstress sets it: half of `SONGSTRESS_MEM_LIMIT`, or of the machine's memory when that is less. |
 | `UPDATE_CHECK` | `on` | Settings tells the server's admins when a newer release is out: the server reads this repository's public list of releases at start and every six hours, and sends nothing about you or your music. `off` stops it. |
 | `VOICE_PORT` | `8093` | [Jam voice](#jam-voice)'s port, UDP and the same TCP port, published on the same number inside and out. With the installer, use `--voice-port`. Keep it off `8090` and `8092`, which the container uses itself. |
 | `VOICE_STUN` | `stun.cloudflare.com:3478` | The public STUN server Jam voice asks where its port appears from the internet, for people who use your public link: `host[:port]`, up to three, comma-separated, tried in order. It is only asked that; voices still go only through your server. `off` never asks, and people outside your network then need the port forwarded. |
@@ -531,6 +540,7 @@ when it starts for the first time; from then on you change them in the app.
 | `WORKERS` | `5` | How many tracks are upgraded at once (*first boot*). |
 | `DURATION_TOLERANCE_S` | `3` | The most a replacement's length may differ from the original, in seconds (*first boot*). |
 | `SERVICE_ORDER` / `SPOTIFLAC_SOURCES` | the built-in ladder | Where the stores (`spotiflac`) sit among Soulseek and YouTube Music, e.g. `spotiflac,soulseek,ytmusic`; and which stores start on, in order, e.g. `qobuz,tidal` (*first boot*). |
+| `UPGRADE_IMPORTED` | `true` | Songs already in your music folder below the quality target are upgraded, and the file you had is always kept (*first boot*; Settings › Acquisition turns it off later). `false` leaves them as they are from the first start. |
 | `DISCOGRAPHY_OUTPUT_TEMPLATE` / `FILENAME_TEMPLATE` | `{album_artist}/{album}` / `{track_prefix}{title}` | Folder and file name for new downloads (*first boot*). |
 | `RETRY_TRANSIENT_HOURS` / `RETRY_NOMATCH_DAYS` | `6` / `30` | How long a track waits before it is retried after a temporary failure / after no store had it (*first boot*). |
 | `ROTATE_AFTER_FAILS` / `MAX_ROTATIONS` | `6` / `50` | VPN exit-IP rotation — see [Exit-IP rotation](#exit-ip-rotation) (*first boot*). |

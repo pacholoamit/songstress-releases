@@ -67,6 +67,9 @@ services:
       - TZ=${TZ}
       - PUID=${PUID}
       - PGID=${PGID}
+      # The music folder's path on this machine, so Songstress names it as you
+      # know it when it can't read it (inside, it is /music).
+      - SONGSTRESS_MUSIC_HOST_DIR=${MUSIC_DIR}
       - SONGSTRESS_ADMIN_EMAIL=${SONGSTRESS_ADMIN_EMAIL}
       - SONGSTRESS_ADMIN_PASSWORD=${SONGSTRESS_ADMIN_PASSWORD}
       # Public URL — the origin your reverse proxy / tunnel serves this on. Sets
@@ -98,6 +101,7 @@ services:
       - TRANSCODE_LIVE_MAX=${TRANSCODE_LIVE_MAX:-8}
       - TRANSCODE_EXACT=${TRANSCODE_EXACT:-0}
       - ARTWORK_CACHE_MB=${ARTWORK_CACHE_MB:-2048}
+      - GOMEMLIMIT=${GOMEMLIMIT:-}
       - UPDATE_CHECK=${UPDATE_CHECK:-on}
       - VOICE_STUN=${VOICE_STUN:-}
       # Acquisition engine: seeds the dashboard's settings on first boot only.
@@ -106,6 +110,7 @@ services:
       - DURATION_TOLERANCE_S=${DURATION_TOLERANCE_S:-3}
       - SERVICE_ORDER=${SERVICE_ORDER:-}
       - SPOTIFLAC_SOURCES=${SPOTIFLAC_SOURCES:-}
+      - UPGRADE_IMPORTED=${UPGRADE_IMPORTED:-true}
       - DISCOGRAPHY_OUTPUT_TEMPLATE=${DISCOGRAPHY_OUTPUT_TEMPLATE:-}
       - FILENAME_TEMPLATE=${FILENAME_TEMPLATE:-}
       - RETRY_TRANSIENT_HOURS=${RETRY_TRANSIENT_HOURS:-6}
