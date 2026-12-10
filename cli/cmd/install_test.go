@@ -137,6 +137,21 @@ func TestInheritAnswersFromTheLock(t *testing.T) {
 	}
 }
 
+// The wizard's "Share diagnostics?" starts at what --telemetry says: the flag
+// given, else the previous install's answer (inheritAnswers put it in the
+// flags), else on.
+func TestTheWizardStartsAtTheTelemetryFlag(t *testing.T) {
+	for _, tc := range []struct {
+		flag, lock, hasLock, want bool
+	}{{false, false, false, false}, {true, false, false, true}, {false, true, true, false}, {true, false, true, true}} {
+		prev := deploy.Existing{HasLock: tc.hasLock}
+		prev.Lock.Answers.Telemetry = tc.lock
+		if got := wizardDefaults(installFlags{Telemetry: tc.flag}, prev).Telemetry; got != tc.want {
+			t.Errorf("flag %v, lock %v (has %v): starts at %v", tc.flag, tc.lock, tc.hasLock, got)
+		}
+	}
+}
+
 // A re-run's own stack holds the ports its containers publish; only someone
 // else's hold counts as "in use" — and a port the install merely names in its
 // .env, with its stack down or edited since, is probed like any other.

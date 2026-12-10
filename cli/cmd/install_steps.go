@@ -205,16 +205,8 @@ func collectAnswers(f installFlags, prev deploy.Existing, prompt bool, ports hos
 		s.WGPrivateKey = f.WGPrivateKey
 		s.AdminPassword = f.AdminPassword // set ⇒ "choose"; empty ⇒ generated (or kept)
 	} else {
-		defaults := deploy.Answers{
-			InstallDir: f.InstallDir, MusicDir: f.MusicDir, Port: f.Port, VoicePort: f.VoicePort, TZ: f.TZ,
-			PUID: os.Getuid(), PGID: os.Getgid(), Telemetry: true, AdminEmail: f.AdminEmail,
-			SkipAdminSeed: f.SkipAdminSeed, PublicURL: f.PublicURL, Keep: prev.Keep(),
-		}
-		if prev.HasLock {
-			defaults = withPrevious(defaults, prev.Lock.Answers)
-		}
 		opts := wizard.Options{Rerun: prev.Found(), PortInUse: ports.dashboard, VoicePortInUse: ports.voice}
-		if a, s, err = wizard.Run(defaults, opts); err != nil {
+		if a, s, err = wizard.Run(wizardDefaults(f, prev), opts); err != nil {
 			return a, s, err
 		}
 	}
@@ -290,10 +282,25 @@ func noteProviderOverrides(out io.Writer, keys map[string]string) {
 	fmt.Fprintln(out, ui.Styles.Dim.Render("• provider key overrides from your environment: "+strings.Join(names, ", ")))
 }
 
+// wizardDefaults are the answers the wizard starts at: the flags (which
+// inheritAnswers filled from the lock where none was given), then the rest of
+// the lock.
+func wizardDefaults(f installFlags, prev deploy.Existing) deploy.Answers {
+	d := deploy.Answers{
+		InstallDir: f.InstallDir, MusicDir: f.MusicDir, Port: f.Port, VoicePort: f.VoicePort, TZ: f.TZ,
+		PUID: os.Getuid(), PGID: os.Getgid(), Telemetry: f.Telemetry, AdminEmail: f.AdminEmail,
+		SkipAdminSeed: f.SkipAdminSeed, PublicURL: f.PublicURL, Keep: prev.Keep(),
+	}
+	if prev.HasLock {
+		d = withPrevious(d, prev.Lock.Answers)
+	}
+	return d
+}
+
 // withPrevious fills wizard defaults from the lock.
 func withPrevious(d, prev deploy.Answers) deploy.Answers {
 	d.MusicDir = firstNonEmpty(d.MusicDir, prev.MusicDir)
-	d.VPN, d.Telemetry = prev.VPN, prev.Telemetry
+	d.VPN = prev.VPN
 	d.SMTPHost, d.SMTPPort, d.SMTPUsername = prev.SMTPHost, prev.SMTPPort, prev.SMTPUsername
 	d.SMTPFrom, d.SMTPTo, d.SMTPStartTLS = prev.SMTPFrom, prev.SMTPTo, prev.SMTPStartTLS
 	return d
