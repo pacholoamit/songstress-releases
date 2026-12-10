@@ -5,11 +5,15 @@ package wizard
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"github.com/charmbracelet/colorprofile"
+	"golang.org/x/term"
 
 	"github.com/pacholoamit/songstress-releases/cli/internal/deploy"
 )
@@ -95,13 +99,89 @@ func Run(d deploy.Answers, o Options) (deploy.Answers, deploy.Secrets, error) {
 // runs before anything is written.
 var ErrCancelled = errors.New("setup cancelled — nothing was written")
 
+// ErrCrashed is a form that stopped on a panic of its own (huh's, its
+// terminal library's, or a field's). Every form runs before anything is
+// written, and flags need no form.
+var ErrCrashed = errors.New("the setup wizard stopped on an error of its own, and nothing was written: run the installer " +
+	"with flags instead, `songstress install --yes --music-dir <your music folder>` (`songstress install --help` lists every flag)")
+
+// termIn and termOut are the terminal the forms run in; nil keeps huh's own
+// (stdin, or /dev/tty when stdin isn't one; and stderr). Tests set a
+// pseudo-terminal here.
+var termIn, termOut *os.File
+
+// The size a form takes in a terminal that reports none (0 columns or rows:
+// expect's default pty, serial and some web consoles), where huh gave a text
+// input a negative width and panicked, and Bubble Tea drew nothing in 0 rows.
+const fallbackWidth, fallbackHeight = 80, 24
+
+// unmeasured is a terminal's output Bubble Tea can't measure: it then takes
+// the size it is given (it prefers a terminal's own, even 0 by 0).
+type unmeasured struct{ io.Writer }
+
+// programOptions are Bubble Tea's options for a form drawn on out (and read
+// from termIn, when set): a terminal that reports no size gets the fallback
+// for what it doesn't report, in the colours the terminal itself has.
+func programOptions(out *os.File) []tea.ProgramOption {
+	var opts []tea.ProgramOption
+	if termIn != nil {
+		opts = append(opts, tea.WithInput(termIn))
+	}
+	cols, rows, _ := term.GetSize(int(out.Fd()))
+	if cols > 0 && rows > 0 {
+		return append(opts, tea.WithOutput(out))
+	}
+	if cols <= 0 {
+		cols = fallbackWidth
+	}
+	if rows <= 0 {
+		rows = fallbackHeight
+	}
+	return append(opts, tea.WithOutput(unmeasured{out}), tea.WithWindowSize(cols, rows),
+		tea.WithColorProfile(colorprofile.Detect(out, os.Environ())))
+}
+
 // runForm runs the groups as one form.
-func runForm(groups ...*huh.Group) error {
-	err := huh.NewForm(groups...).WithTheme(themed()).WithAccessible(os.Getenv("ACCESSIBLE") != "").Run()
-	if errors.Is(err, huh.ErrUserAborted) {
+func runForm(groups ...*huh.Group) (err error) {
+	out := termOut
+	if out == nil {
+		out = os.Stderr
+	}
+	f := huh.NewForm(groups...).WithTheme(themed()).WithAccessible(os.Getenv("ACCESSIBLE") != "").
+		WithProgramOptions(programOptions(out)...)
+	// Bubble Tea catches a form's panic, puts the terminal back, prints the
+	// panic with a Go trace to stderr and returns no model, on which huh
+	// panics again. Neither is for a person: stderr is muted while the form
+	// runs (it draws where it was told before), and the second panic, or the
+	// first one's error, ends as ErrCrashed.
+	defer func() {
+		if recover() != nil {
+			err = ErrCrashed
+		}
+	}()
+	err = withoutStderr(f.Run)
+	switch {
+	case errors.Is(err, huh.ErrUserAborted):
 		return ErrCancelled
+	case errors.Is(err, tea.ErrProgramPanic), errors.Is(err, huh.ErrTimeout): // no timeout is set: a kill
+		return ErrCrashed
 	}
 	return err
+}
+
+// withoutStderr runs run with os.Stderr pointed at the null device.
+func withoutStderr(run func() error) error {
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		return run()
+	}
+	stderr := os.Stderr
+	os.Stderr = null
+	defer func() {
+		os.Stderr = stderr
+		null.Close()
+	}()
+	return run()
 }
 
 func basicsGroup(a *deploy.Answers) *huh.Group {
