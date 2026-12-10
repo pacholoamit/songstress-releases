@@ -9,6 +9,7 @@ import (
 
 	"github.com/pacholoamit/songstress-releases/cli/internal/deploy"
 	"github.com/pacholoamit/songstress-releases/cli/internal/execute"
+	"github.com/pacholoamit/songstress-releases/cli/internal/preflight"
 	"github.com/pacholoamit/songstress-releases/cli/internal/ui"
 	"github.com/pacholoamit/songstress-releases/cli/internal/verify"
 )
@@ -25,25 +26,36 @@ type failedRun struct {
 	lan       string // this machine's LAN address ("" unknown)
 	again     string // the command that re-runs this install
 	left      leftover
+	// health is the container's, as Docker's healthcheck saw it ("healthy":
+	// the server answers inside it).
+	health string
+	// freePort is a port free on this machine for the dashboard (0: none found).
+	freePort int
 }
 
 // reportFailed tells a person whose install started but doesn't work yet
 // what runs, what still works, the one next step, and how to stop or undo.
 func (r *installRun) reportFailed(ctx context.Context, a deploy.Answers, left leftover, err error) {
 	stack := verify.Stack{Base: fmt.Sprintf("http://127.0.0.1:%d", a.Port)}
+	free, _ := nextFree(a.Port, func(p int) bool { return p == a.VoicePort || !preflight.PortFree(p) })
 	fmt.Fprintln(r.out)
 	printVerifyFailed(r.out, a, failedRun{
 		err: err, ps: execute.PS(a.InstallDir, left.composeArgs, r.run), answering: stack.Answering(ctx), lan: lanAddress(),
-		again: rerunCommand(a.InstallDir), left: left,
+		again: rerunCommand(a.InstallDir), left: left, health: execute.Health(a.InstallDir, left.composeArgs, r.run),
+		freePort: free,
 	})
 }
 
 func printVerifyFailed(out io.Writer, a deploy.Answers, f failedRun) {
 	line := func(s string) { fmt.Fprintln(out, ui.Styles.Dim.Render(s)) }
 	logs := f.left.compose() + " logs songstress"
+	local := fmt.Sprintf("http://localhost:%d", a.Port)
+	// Healthy inside, unanswered here: its log says all is well.
+	unreachable := f.health == "healthy" && !f.answering
 
 	var lib *verify.LibraryError
-	if errors.As(f.err, &lib) {
+	switch {
+	case errors.As(f.err, &lib):
 		fmt.Fprintln(out, ui.Styles.Err.Render("✗ Songstress is running, but it can't read your music folder yet."))
 		if lib.Reason != "" {
 			fmt.Fprintln(out, "  Songstress says: "+lib.Reason)
@@ -52,7 +64,15 @@ func printVerifyFailed(out io.Writer, a deploy.Answers, f failedRun) {
 			fmt.Fprintln(out, "  to fix it: "+lib.Action)
 		}
 		line(libraryNextStep(lib, f.again))
-	} else {
+	case unreachable:
+		fmt.Fprintln(out, ui.Styles.Err.Render("✗ Songstress is running and healthy, but this machine gets no answer from it at "+local+"."))
+		line(fmt.Sprintf("  Usually another program holds port %d, or a firewall or VPN client keeps connections to it from arriving.", a.Port))
+		port := "<another port>`"
+		if f.freePort > 0 {
+			port = fmt.Sprintf("%d` (%d is free)", f.freePort, f.freePort)
+		}
+		line("  next step: run it on another port: `" + f.again + " --port " + port)
+	default:
 		fmt.Fprintln(out, ui.Styles.Err.Render("✗ The install didn't finish: "+f.err.Error()))
 		line("  next step: its log says why: " + logs)
 	}
@@ -65,14 +85,14 @@ func printVerifyFailed(out io.Writer, a deploy.Answers, f failedRun) {
 	} else {
 		line("  running now: nothing docker compose lists")
 	}
-	local := fmt.Sprintf("http://localhost:%d", a.Port)
-	if f.answering {
+	switch {
+	case f.answering:
 		works := "  still works: the web app at " + local
 		if f.lan != "" {
 			works += fmt.Sprintf(" (from another device: http://%s:%d)", f.lan, a.Port)
 		}
 		line(works)
-	} else {
+	case !unreachable: // else the headline said it
 		line("  the web app doesn't answer at " + local)
 	}
 	if lib != nil {

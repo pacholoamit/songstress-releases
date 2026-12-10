@@ -71,6 +71,38 @@ func TestAFailedVerifyOfAnotherKind(t *testing.T) {
 	}
 }
 
+// A container that is healthy (its own check reaches the server inside) while
+// this machine gets no answer on the port: its log says all is well, so the
+// report names the port and what usually holds it, and offers another port.
+// Only a container that isn't healthy sends the person to its log.
+func TestAHealthyServerThisMachineCantReachNamesThePort(t *testing.T) {
+	unreachable := errors.New(`the server never answered /api/health: Get "http://127.0.0.1:8090/api/health": dial tcp 127.0.0.1:8090: connect: connection refused`)
+	run := func(health string, answering bool, free int) string {
+		return failedOutput(failedRun{err: unreachable, ps: ps, answering: answering, health: health, freePort: free,
+			again: "songstress install --install-dir /srv/songstress", left: leftover{composeArgs: []string{"-f", "compose.yaml"}, madeDir: true}})
+	}
+	out := run("healthy", false, 8091)
+	for _, want := range []string{
+		"✗ Songstress is running and healthy, but this machine gets no answer from it at http://localhost:8090.\n",
+		"  Usually another program holds port 8090, or a firewall or VPN client keeps connections to it from arriving.\n",
+		"  next step: run it on another port: `songstress install --install-dir /srv/songstress --port 8091` (8091 is free)\n",
+		"  running now:\n    NAME         STATUS\n    songstress   Up 2 minutes (healthy)\n",
+		"  to stop it: cd /srv/songstress && docker compose -f compose.yaml down",
+	} {
+		mustSay(t, out, want)
+	}
+	mustNotSay(t, out, "log", "didn't finish")
+	mustSay(t, run("healthy", false, 0), "  next step: run it on another port: `songstress install --install-dir /srv/songstress --port <another port>`\n")
+	for _, c := range []struct {
+		health    string
+		answering bool
+	}{{"unhealthy", false}, {"starting", false}, {"", false}, {"healthy", true}} {
+		out := run(c.health, c.answering, 8091)
+		mustSay(t, out, "  next step: its log says why: cd /srv/songstress && docker compose -f compose.yaml logs songstress\n")
+		mustNotSay(t, out, "another port")
+	}
+}
+
 // The next step follows the server's check: its action, then Check again in
 // Songstress when that sees the fix, or this installer again when Songstress
 // must start again. Without a check, today's sentence.
