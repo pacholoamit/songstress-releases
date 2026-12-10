@@ -341,7 +341,8 @@ func (r *installRun) apply(ctx context.Context, a deploy.Answers, s deploy.Secre
 		return err
 	}
 	if err := verifyStack(ctx, a, s, r.note); err != nil {
-		return fmt.Errorf("%w\nlogs: cd %s && docker compose %s logs songstress", err, a.InstallDir, strings.Join(rendered.ComposeArgs, " "))
+		r.reportFailed(ctx, a, rendered.ComposeArgs, err)
+		return errNotWorking
 	}
 
 	fmt.Fprintln(r.out)

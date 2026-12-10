@@ -243,6 +243,11 @@ That's it. The line installs the `songstress` CLI (into `~/.local/bin`, or
    server answers, its worker has reported in, and it serves your library
    itself, not merely when a container started.
 
+If that last check fails, the installer says what is running, whether the web
+app answers, and the one next step. For a music folder Songstress can't read,
+that step uses Songstress's own words: fix it, then re-run the installer, which
+checks the folder again. It also says how to stop the install, or undo it.
+
 The last screen lists the address to open (on this machine and from your other
 devices) and your admin email. The generated password is
 `SONGSTRESS_ADMIN_PASSWORD` in the install's `.env`:

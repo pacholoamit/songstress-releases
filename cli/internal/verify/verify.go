@@ -224,6 +224,7 @@ func (s Stack) library(ctx context.Context) error {
 	var h struct {
 		Library *bool  `json:"library"`
 		Reason  string `json:"library_reason"`
+		Code    string `json:"library_code"`
 	}
 	if err := json.Unmarshal(raw, &h); err != nil {
 		return fmt.Errorf("/api/songstress/health: %w", err)
@@ -232,13 +233,34 @@ func (s Stack) library(ctx context.Context) error {
 	case h.Library == nil:
 		return errors.New("the server hasn't looked at the library yet")
 	case !*h.Library:
-		reason := h.Reason
-		if reason == "" {
-			reason = "it can't read the music folder"
-		}
-		return &finalError{fmt.Errorf("Songstress can't read your library: %s — check that the music folder exists and the containers' user (PUID/PGID) can read it", reason)}
+		return &finalError{&LibraryError{Code: h.Code, Reason: h.Reason}}
 	}
 	return nil
+}
+
+// LibraryError is a library the server can't read, in its own words: Reason
+// is the sentence it says why with (without this machine's paths), Code its
+// fixed code (missing, permission, selinux, …; "" from servers before it).
+type LibraryError struct {
+	Code, Reason string
+}
+
+func (e *LibraryError) Error() string {
+	reason := e.Reason
+	if reason == "" {
+		reason = "it can't read the music folder"
+	}
+	return fmt.Sprintf("Songstress can't read your library: %s — check that the music folder exists and the containers' user (PUID/PGID) can read it", reason)
+}
+
+// Answering reports whether the server answers /api/health now: one look,
+// no waiting.
+func (s Stack) Answering(ctx context.Context) bool {
+	if s.Client == nil {
+		s.Client = &http.Client{Timeout: 5 * time.Second}
+	}
+	code, _, err := s.do(ctx, http.MethodGet, "/api/health", "", nil)
+	return err == nil && code == http.StatusOK
 }
 
 func (s Stack) do(ctx context.Context, method, path, token string, body any) (int, []byte, error) {
