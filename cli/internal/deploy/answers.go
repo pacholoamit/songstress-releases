@@ -55,6 +55,11 @@ type Answers struct {
 	// installer's own (Existing.OwnMemLimit).
 	MemLimit    string `json:"mem_limit,omitempty"`
 	MemLimitOwn bool   `json:"mem_limit_own,omitempty"`
+	// TmpSize is the SONGSTRESS_TMP_SIZE written to .env ("" writes none), by
+	// MemLimit's rule: the one that fits inside the installer's ceiling
+	// (TmpCeiling), or the person's own (TmpSizeOwn).
+	TmpSize    string `json:"tmp_size,omitempty"`
+	TmpSizeOwn bool   `json:"tmp_size_own,omitempty"`
 	// RunAs: PUID and PGID were chosen (--puid/--pgid, a hand edit of .env,
 	// or an answer to the folder check) rather than taken from whoever ran the
 	// installer, so a re-run keeps them, user 0 included.

@@ -20,6 +20,9 @@ ENABLE_TELEMETRY=true
 # The most memory Songstress may use: three quarters of the memory Docker has,
 # at most 4g. Change it here and re-run the installer: it keeps yours.
 SONGSTRESS_MEM_LIMIT=4g
+# Its /tmp, in memory and counted inside that ceiling: half of it, at most 1536m.
+# Change it here and re-run the installer: it keeps yours.
+SONGSTRESS_TMP_SIZE=1536m
 
 # ── app admin (sign-in for web, desktop & mobile) ────────────────────────────
 SONGSTRESS_ADMIN_EMAIL=a@b.c
@@ -46,7 +49,7 @@ WIREGUARD_ADDRESSES=10.2.0.2/32
 LAN_SUBNET=172.16.0.0/12
 
 # ── your settings ────────────────────────────────────────────────────────────
-# Add any of the README's "Settings" below (LOG_LEVEL, SONGSTRESS_TMP_SIZE,
+# Add any of the README's "Settings" below (LOG_LEVEL, SONGSTRESS_CPUS,
 # SPOTIFY_CLIENT_ID, …); a re-run writes them back unchanged.
 
 ### file: compose.vpn.yaml

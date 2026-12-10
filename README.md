@@ -219,8 +219,10 @@ quarters of the memory Docker has, at most `4g` (`SONGSTRESS_MEM_LIMIT` in the
 install's `.env`). On Docker Desktop, Docker has what its Settings ▸ Resources
 give it, not all of the computer's memory. So at the ceiling the system stops a
 process inside Songstress, which starts again, rather than whatever is largest
-on the machine. With less than 2 GB, a large first import may not finish: the
-installer says so before it starts anything, and goes on.
+on the machine. Its `/tmp` is memory too, counted inside that ceiling, so it
+gets the smaller of `1536m` and half the ceiling (`SONGSTRESS_TMP_SIZE`). With
+less than 2 GB, a large first import may not finish: the installer says so
+before it starts anything, and goes on.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/pacholoamit/songstress-releases/main/install.sh | sh
@@ -584,10 +586,11 @@ when it starts for the first time; from then on you change them in the app.
 | `GLUETUN_MEM_LIMIT` / `GLUETUN_CPUS` | `256m` / `0` | The same for the VPN container. |
 
 To raise a ceiling, set the variable in `.env`, then re-run `songstress install`
-(or `docker compose up -d`): a re-run keeps a `SONGSTRESS_MEM_LIMIT` you set. The
-installer writes one itself, about three quarters of the memory Docker has, at
-most `4g`, and works it out again at each re-run until you set your own; delete
-the line to hand it back. For example, a busy server might use
+(or `docker compose up -d`): a re-run keeps a `SONGSTRESS_MEM_LIMIT` or
+`SONGSTRESS_TMP_SIZE` you set. The installer writes both itself: the ceiling is
+about three quarters of the memory Docker has, at most `4g`, and `/tmp` is half
+of it, at most `1536m`. It works them out again at each re-run until you set
+your own; delete a line to hand it back. For example, a busy server might use
 `SONGSTRESS_MEM_LIMIT=6g` and `SONGSTRESS_TMP_SIZE=2g`. Keep `/tmp` well
 inside the memory cap, because it is memory too.
 

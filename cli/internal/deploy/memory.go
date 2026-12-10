@@ -26,17 +26,32 @@ const (
 // why. It is written as a whole number and m or g: the form Docker's
 // mem_limit reads, and the one the container's own scripts read a size in.
 // total 0 (Docker didn't say) keeps the default.
-func MemCeiling(total int64) string {
+func MemCeiling(total int64) string { return size(ceilingBytes(total)) }
+
+func ceilingBytes(total int64) int64 {
 	if total <= 0 {
-		return DefaultMemLimit
+		return 4 * gibibyte
 	}
-	ceiling := min(4*gibibyte, total/4*3/ceilingStep*ceilingStep)
-	ceiling = max(ceiling, ceilingStep)
-	if ceiling%gibibyte == 0 {
-		return fmt.Sprintf("%dg", ceiling/gibibyte)
-	}
-	return fmt.Sprintf("%dm", ceiling/mebibyte)
+	return max(min(4*gibibyte, total/4*3/ceilingStep*ceilingStep), ceilingStep)
 }
+
+// size is n bytes as a whole number and g, else m.
+func size(n int64) string {
+	if n%gibibyte == 0 {
+		return fmt.Sprintf("%dg", n/gibibyte)
+	}
+	return fmt.Sprintf("%dm", n/mebibyte)
+}
+
+// DefaultTmpSize is the size of Songstress's /tmp (SONGSTRESS_TMP_SIZE's
+// default in its compose.yaml and in the one this installer writes).
+const DefaultTmpSize = "1536m"
+
+// TmpCeiling is /tmp's size under a ceiling of ceiling bytes: the smaller of
+// 1536m and half the ceiling. /tmp is memory, counted inside the container's
+// ceiling, so a /tmp as large as the ceiling invites the very kill the
+// ceiling is there to prevent.
+func TmpCeiling(ceiling int64) string { return size(min(1536*mebibyte, ceiling/2)) }
 
 // SmallMemory reports a Docker with less memory than a large first import
 // may need (false when the size is unknown).
@@ -51,9 +66,20 @@ func GB(n int64) string { return fmt.Sprintf("%.1f GB", float64(n)/float64(gibib
 // by hand; one a re-run already kept as theirs (MemLimitOwn) stays theirs; and
 // an install whose lock names none had it added by hand.
 func (e Existing) OwnMemLimit() string {
-	v := strings.TrimSpace(e.Env["SONGSTRESS_MEM_LIMIT"])
-	l := e.Lock.Answers
-	if v == "" || (e.HasLock && v == l.MemLimit && !l.MemLimitOwn) {
+	return e.own("SONGSTRESS_MEM_LIMIT", e.Lock.Answers.MemLimit, e.Lock.Answers.MemLimitOwn)
+}
+
+// OwnTmpSize is the SONGSTRESS_TMP_SIZE the person set themselves, by
+// OwnMemLimit's rule.
+func (e Existing) OwnTmpSize() string {
+	return e.own("SONGSTRESS_TMP_SIZE", e.Lock.Answers.TmpSize, e.Lock.Answers.TmpSizeOwn)
+}
+
+// own is .env's key when the person set it: not the value the lock says the
+// installer wrote, or one already kept as theirs.
+func (e Existing) own(key, installer string, kept bool) string {
+	v := strings.TrimSpace(e.Env[key])
+	if v == "" || (e.HasLock && v == installer && !kept) {
 		return ""
 	}
 	return v
@@ -66,4 +92,18 @@ func MemLimitFor(prev Existing, total int64) (value string, own bool) {
 		return v, true
 	}
 	return MemCeiling(total), false
+}
+
+// TmpSizeFor is the /tmp size this run writes: the person's own when they set
+// one (own); else, when the installer chose the ceiling, the one that fits
+// inside it; else none, and the compose's default stands beside a ceiling of
+// the person's own.
+func TmpSizeFor(prev Existing, total int64, limitOwn bool) (value string, own bool) {
+	if v := prev.OwnTmpSize(); v != "" {
+		return v, true
+	}
+	if limitOwn {
+		return "", false
+	}
+	return TmpCeiling(ceilingBytes(total)), false
 }

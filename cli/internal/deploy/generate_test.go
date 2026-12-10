@@ -15,7 +15,7 @@ var update = flag.Bool("update", false, "rewrite golden files")
 
 func baseAnswers() Answers {
 	return Answers{InstallDir: "/opt/songstress", MusicDir: "/srv/music", Port: 8090,
-		TZ: "UTC", PUID: 1000, PGID: 1000, Telemetry: true, AdminEmail: "a@b.c", MemLimit: "4g"}
+		TZ: "UTC", PUID: 1000, PGID: 1000, Telemetry: true, AdminEmail: "a@b.c", MemLimit: "4g", TmpSize: "1536m"}
 }
 
 // Sentinel values that cannot collide with variable names in templates.

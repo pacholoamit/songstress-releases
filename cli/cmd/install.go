@@ -294,6 +294,7 @@ func (r *installRun) decide(f installFlags) (deploy.Answers, deploy.Secrets, err
 		r.warn(n)
 	}
 	a.MemLimit, a.MemLimitOwn = deploy.MemLimitFor(r.prev, r.dockerMemory)
+	a.TmpSize, a.TmpSizeOwn = deploy.TmpSizeFor(r.prev, r.dockerMemory, a.MemLimitOwn)
 	given.Extra = providerOverrides(os.Getenv)
 	noteProviderOverrides(r.out, given.Extra)
 	s := deploy.MergeSecrets(r.prev.Secrets(), given)

@@ -110,3 +110,72 @@ func TestEnvWritesTheMemoryCeiling(t *testing.T) {
 		t.Error("the ceiling is written by the template: it must not come back among the hand-added settings too")
 	}
 }
+
+// /tmp is memory, counted inside the ceiling: when the installer chose the
+// ceiling, /tmp gets the smaller of 1536m and half of it.
+func TestTmpFitsInsideTheCeiling(t *testing.T) {
+	for ceiling, want := range map[int64]string{4 * gib: "1536m", 3 * gib: "1536m", 2 * gib: "1g", 1536 * mib: "768m",
+		1280 * mib: "640m", 256 * mib: "128m"} {
+		if got := TmpCeiling(ceiling); got != want {
+			t.Errorf("TmpCeiling(%d MiB) = %q, want %q", ceiling/mib, got, want)
+		}
+	}
+	for total, want := range map[int64]string{0: "1536m", 64 * gib: "1536m", 4 * gib: "1536m", 2 * gib: "768m", 1 * gib: "384m"} {
+		if got, own := TmpSizeFor(Existing{}, total, false); got != want || own {
+			t.Errorf("TmpSizeFor(%d MiB) = %q (own %v), want %q", total/mib, got, own, want)
+		}
+	}
+}
+
+// A /tmp size the person set is kept, by the ceiling's rule; with a ceiling of
+// their own and no /tmp of their own, the compose's default stands.
+func TestAPersonsOwnTmpSizeIsKept(t *testing.T) {
+	installer := Lock{Answers: Answers{MemLimit: "1536m", TmpSize: "768m"}}
+	env := func(v string) map[string]string { return map[string]string{"SONGSTRESS_TMP_SIZE": v} }
+	cases := []struct {
+		name     string
+		prev     Existing
+		limitOwn bool
+		want     string
+		wantOwn  bool
+	}{
+		{"edited since", Existing{HasLock: true, Lock: installer, Env: env("1g")}, false, "1g", true},
+		{"added by hand before the installer wrote one", Existing{HasLock: true, Env: env("2g")}, false, "2g", true},
+		{"the installer's own, worked out again", Existing{HasLock: true, Lock: installer, Env: env("768m")}, false, "1536m", false},
+		{"kept as theirs", Existing{HasLock: true, Lock: Lock{Answers: Answers{TmpSize: "1g", TmpSizeOwn: true}}, Env: env("1g")}, false, "1g", true},
+		{"theirs beside their own ceiling", Existing{HasLock: true, Lock: installer, Env: env("1g")}, true, "1g", true},
+		{"their own ceiling, no /tmp of theirs", Existing{HasLock: true, Lock: installer, Env: env("768m")}, true, "", false},
+	}
+	for _, c := range cases {
+		got, own := TmpSizeFor(c.prev, 4*gib, c.limitOwn)
+		if got != c.want || own != c.wantOwn {
+			t.Errorf("%s: %q (own %v), want %q (own %v)", c.name, got, own, c.want, c.wantOwn)
+		}
+	}
+}
+
+// .env carries /tmp's size beside the ceiling, saying whose it is; it is no
+// longer one of "your settings" as well.
+func TestEnvWritesTheTmpSize(t *testing.T) {
+	m, _ := LoadManifest()
+	render := func(mut func(*Answers)) string {
+		a := baseAnswers()
+		mut(&a)
+		r, err := Generate(a, fixedSecrets(), m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(r.Files[".env"])
+	}
+	mustContain(t, render(func(a *Answers) { a.MemLimit, a.TmpSize = "1536m", "768m" }),
+		"half of it, at most 1536m.\n# Change it here and re-run the installer: it keeps yours.\nSONGSTRESS_TMP_SIZE=768m\n")
+	mustContain(t, render(func(a *Answers) { a.TmpSize, a.TmpSizeOwn = "2g", true }),
+		"yours, and every re-run keeps it.\nSONGSTRESS_TMP_SIZE=2g\n")
+	if strings.Contains(render(func(a *Answers) { a.TmpSize = "" }), "SONGSTRESS_TMP_SIZE=") {
+		t.Error("no /tmp size chosen, no line: the compose's own default stands")
+	}
+	prev := Existing{HasLock: true, Env: map[string]string{"SONGSTRESS_TMP_SIZE": "2g"}}
+	if _, ok := prev.Secrets().Extra["SONGSTRESS_TMP_SIZE"]; ok {
+		t.Error("the /tmp size is written by the template: it must not come back among the hand-added settings too")
+	}
+}

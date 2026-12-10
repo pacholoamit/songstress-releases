@@ -53,3 +53,24 @@ func TestTheSummarySaysTheCeilingAndHowToChangeIt(t *testing.T) {
 		t.Errorf("an unknown size is said:\n%s", out.String())
 	}
 }
+
+// The summary names /tmp's size only when it isn't the usual 1536m.
+func TestTheSummarySaysTmpOnlyWhenItDiffers(t *testing.T) {
+	a := deploy.Answers{InstallDir: "/srv/songstress", MusicDir: "/srv/music", Port: 8090, VoicePort: 8093,
+		AdminEmail: "me@x.y", MemLimit: "1536m", TmpSize: "768m"}
+	var out strings.Builder
+	printSummary(&out, a, outcome{dockerMemory: 2048 * mib})
+	mustSay(t, out.String(), "  /tmp: up to 768m of that ceiling, in memory — SONGSTRESS_TMP_SIZE in /srv/songstress/.env")
+	a.TmpSize, a.TmpSizeOwn = "2g", true
+	out.Reset()
+	printSummary(&out, a, outcome{})
+	mustSay(t, out.String(), "  /tmp: up to 2g, your own SONGSTRESS_TMP_SIZE in /srv/songstress/.env (a re-run keeps it)")
+	for _, tmp := range []string{"1536m", ""} {
+		a.TmpSize, a.TmpSizeOwn = tmp, false
+		out.Reset()
+		printSummary(&out, a, outcome{})
+		if strings.Contains(out.String(), "/tmp") {
+			t.Errorf("/tmp %q said:\n%s", tmp, out.String())
+		}
+	}
+}
