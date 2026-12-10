@@ -38,8 +38,8 @@ const (
 	askTitle     = "What now? You can always go on, and fix it later."
 	checkAgain   = "Check again (after you fix it yourself)"
 	goOn         = "Go on without fixing it"
-	goingOn      = "Going on without fixing it: Songstress starts anyway, and says the same in the app until it can read the folder."
-	goingOnYes   = "Going on (--yes): Songstress starts anyway, and says the same in the app until it can read the folder."
+	goingOn      = "Going on without fixing it: Songstress starts anyway, and says the same in the app until it is fixed."
+	goingOnYes   = "Going on (--yes): Songstress starts anyway, and says the same in the app until it is fixed."
 	anotherDir   = "Choose another music folder"
 	runAsRoot    = "Run Songstress as user 0, group 0: in rootless Docker that is you, not this machine's root"
 	couldNotRun  = "The check of your music folder could not run: %s. The install goes on."
@@ -99,7 +99,7 @@ func (c *folderCheck) settle(a *deploy.Answers) error {
 			c.say(ui.Styles.Ok.Render, res.Answer.Headline)
 			return nil
 		default:
-			c.show(res.Answer)
+			c.show(*a, res.Answer)
 			again, err = c.act(a, func() []offer { return c.offers(*a, res.Answer) }, false)
 		}
 		if err != nil || !again {
@@ -108,13 +108,18 @@ func (c *folderCheck) settle(a *deploy.Answers) error {
 	}
 }
 
-// show prints the server's answer exactly as it wrote it.
-func (c *folderCheck) show(ans probe.Answer) {
+// show prints the server's headline and sentence exactly as it wrote them,
+// a system folder the fix would change, and what to do.
+func (c *folderCheck) show(a deploy.Answers, ans probe.Answer) {
 	c.say(ui.Styles.Warn.Render, ans.Headline)
-	for _, line := range []string{ans.Sentence, ans.Action} {
-		if line != "" {
-			fmt.Fprintln(c.out, "  "+line)
-		}
+	if ans.Sentence != "" {
+		fmt.Fprintln(c.out, "  "+ans.Sentence)
+	}
+	if no := systemRefusal(a, ans); no != "" {
+		c.say(ui.Styles.Warn.Render, no)
+	}
+	if line := c.action(a, ans); line != "" {
+		fmt.Fprintln(c.out, "  "+line)
 	}
 }
 
@@ -158,12 +163,12 @@ func (c *folderCheck) act(a *deploy.Answers, fixes func() []offer, refused bool)
 // offers are the fixes the installer can make for this answer.
 func (c *folderCheck) offers(a deploy.Answers, ans probe.Answer) []offer {
 	f := ans.Facts
+	system := systemRefusal(a, ans) != ""
 	switch f.Fix {
 	case "chmod":
-		return c.permissionOffers(a, ans)
+		return c.permissionOffers(a, ans, system)
 	case "selinux_label":
-		if systemFolder(a.MusicDir) {
-			c.say(ui.Styles.Warn.Render, fmt.Sprintf(systemNoZ, a.MusicDir))
+		if system {
 			return nil
 		}
 		return []offer{{fmt.Sprintf(relabelOffer, a.MusicDir), func(a *deploy.Answers) error {
@@ -187,23 +192,18 @@ func (c *folderCheck) offers(a deploy.Answers, ans probe.Answer) []offer {
 // folder's owner when that is someone else than the run user, and not root.
 // On a system folder (a home itself, /, a top-level folder) chmod would make
 // everything in it readable by every user, keys and mail too: the installer
-// never runs it there, and offers another folder instead.
-func (c *folderCheck) permissionOffers(a deploy.Answers, ans probe.Answer) []offer {
+// never runs it there, and offers another folder instead. On a Mac, Docker
+// Desktop opens files as the person running it, whoever Songstress runs as,
+// and the owner the probe sees is Docker Desktop's own view: running as that
+// owner changes nothing, and is never offered.
+func (c *folderCheck) permissionOffers(a deploy.Answers, ans probe.Answer, system bool) []offer {
 	var offers []offer
 	dir := ans.Facts.HostFolder
-	system := systemFolder(a.MusicDir) || (dir != "" && systemFolder(dir))
-	switch {
-	case system:
-		named := a.MusicDir
-		if !systemFolder(named) {
-			named = dir
-		}
-		c.say(ui.Styles.Warn.Render, fmt.Sprintf(systemNoMod, named))
-	case dir != "" && within(dir, a.MusicDir) && c.mayChmod(dir):
+	if !system && dir != "" && within(dir, a.MusicDir) && c.mayChmod(dir) {
 		offers = append(offers, c.chmodOffer(dir))
 	}
 	uid, gid := ans.Facts.OwnerUID, ans.Facts.OwnerGID
-	if uid != nil && gid != nil && *uid != 0 && *uid != ans.User.UID {
+	if !c.mac && uid != nil && gid != nil && *uid != 0 && *uid != ans.User.UID {
 		offers = append(offers, runAsOffer(fmt.Sprintf(ownerOffer, *uid, *gid), *uid, *gid))
 	}
 	if system {

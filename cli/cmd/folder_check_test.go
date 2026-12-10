@@ -117,12 +117,33 @@ func TestAReadableFolderIsSaid(t *testing.T) {
 	}
 }
 
-// With --yes nothing is asked: every answer is shown exactly as the server
-// wrote it, then one line says the install goes on. The check runs once.
+// serverAction marks an answer whose own action is shown.
+const serverAction = ""
+
+// The installer's lines for what to do, by answer, with --yes.
+var withYes = map[string]string{
+	"permission.json":   "  Let Songstress read it: chmod -R a+rX /srv/music (it adds read access for every user on this machine, and removes none).",
+	"cli_mode000.json":  "  Let Songstress read it: chmod -R a+rX /srv/music (it adds read access for every user on this machine, and removes none).",
+	"empty.json":        "  To use the folder that holds your music, run the installer again with --music-dir set to it.",
+	"cli_empty.json":    "  To use the folder that holds your music, run the installer again with --music-dir set to it.",
+	"no_audio.json":     "  To use the folder that holds your music, run the installer again with --music-dir set to it.",
+	"cli_noaudio.json":  "  To use the folder that holds your music, run the installer again with --music-dir set to it.",
+	"links_only.json":   "  To use the folder the links lead to, run the installer again with --music-dir set to it.",
+	"selinux.json":      "  To let containers read it, run the installer again without --yes and choose to add :z.",
+	"rootless.json":     "  To run Songstress as user 0, run the installer again with --puid 0 --pgid 0: in rootless Docker user 0 is you, not this machine's root.",
+	"share_owner.json":  "  To run Songstress as the share's owner, run the installer again with --puid 1001 --pgid 1001.",
+	"share_down.json":   serverAction,
+	"host_privacy.json": serverAction,
+}
+
+// With --yes nothing is asked: the server's headline and sentence are shown
+// as it wrote them, then what to do. That is the server's own line, unless it
+// says to edit .env or compose.yaml (which don't exist yet, and the installer
+// rewrites on every run) or to use sudo on a folder the installing user owns:
+// then it is how to do it with the installer. One line says the install goes
+// on. The check runs once.
 func TestWithYesEveryAnswerIsShownAndTheInstallGoesOn(t *testing.T) {
-	for _, f := range []string{"permission.json", "cli_mode000.json", "empty.json", "cli_empty.json", "no_audio.json",
-		"cli_noaudio.json", "links_only.json", "selinux.json", "rootless.json", "share_owner.json", "share_down.json",
-		"host_privacy.json"} {
+	for f, want := range withYes {
 		line := answerLine(t, f)
 		var raw struct{ Headline, Sentence, Action string }
 		mustDecode(t, line.Out, &raw)
@@ -130,14 +151,82 @@ func TestWithYesEveryAnswerIsShownAndTheInstallGoesOn(t *testing.T) {
 		before := r.a
 		r.settle(t)
 		out := r.out.String()
-		for _, words := range []string{raw.Headline, raw.Sentence, raw.Action} {
+		for _, words := range []string{raw.Headline, raw.Sentence} {
 			mustSay(t, out, words)
 		}
-		mustSay(t, out, "Going on (--yes): Songstress starts anyway, and says the same in the app until it can read the folder.")
+		if want == serverAction {
+			mustSay(t, out, "  "+raw.Action+"\n")
+		} else {
+			mustSay(t, out, want+"\n")
+			for _, never := range []string{".env", "compose.yaml", "docker compose up", "sudo"} {
+				mustNotSay(t, out, never)
+			}
+		}
+		mustSay(t, out, "Going on (--yes): Songstress starts anyway, and says the same in the app until it is fixed.")
 		if r.script.Ran(probeCmd) != 1 || !reflect.DeepEqual(r.a, before) {
 			t.Errorf("%s: probed %d times, answers %+v", f, r.script.Ran(probeCmd), r.a)
 		}
 	}
+}
+
+// sudo only for a folder the installing user doesn't own; with --yes a system
+// folder is said to be one, and the music folder inside it is asked for.
+func TestWithYesChmodSaysSudoOnlyWhenItIsNeeded(t *testing.T) {
+	r := newCheck(t, nil, answerLine(t, "permission.json"))
+	r.check.owner = func(string) (int, bool) { return 501, true }
+	r.settle(t)
+	mustSay(t, r.out.String(), "  Let Songstress read it: sudo chmod -R a+rX /srv/music (it adds")
+
+	r = newCheck(t, nil, answerAt(t, "permission.json", "/home/ana"))
+	r.a.MusicDir = "/home/ana"
+	r.settle(t)
+	mustSay(t, r.out.String(), "• /home/ana is a system folder: the installer won't run chmod on it.\n"+
+		"  Run the installer again with --music-dir set to the music folder inside it.\n")
+	mustNotSay(t, r.out.String(), "chmod -R")
+
+	r = newCheck(t, nil, answerLine(t, "selinux.json"))
+	r.a.MusicDir = "/home"
+	r.settle(t)
+	mustSay(t, r.out.String(), "• /home is a system folder: the installer won't add :z to it.\n"+
+		"  Run the installer again with --music-dir set to the music folder inside it.\n")
+}
+
+// Asked: what the installer offers stands in for an action that says to edit
+// its files.
+func TestAskedTheOffersStandInForEditingTheFiles(t *testing.T) {
+	for f, choice := range map[string]string{"empty.json": "Go on", "no_audio.json": "Go on", "links_only.json": "Go on",
+		"rootless.json": "Go on", "share_owner.json": "Go on", "selinux.json": "Go on"} {
+		ask := &scriptedAsker{t: t, choices: []string{choice}}
+		r := newCheck(t, ask, answerLine(t, f))
+		r.settle(t)
+		for _, never := range []string{".env", "compose.yaml", "docker compose up"} {
+			mustNotSay(t, r.out.String(), never)
+		}
+	}
+	ask := &scriptedAsker{t: t, choices: []string{"Go on"}}
+	r := newCheck(t, ask, answerLine(t, "empty.json"))
+	r.settle(t)
+	mustSay(t, r.out.String(), "  Choose the folder that holds your music, below, or put your music in this one and check again.\n")
+	ask = &scriptedAsker{t: t, choices: []string{"Go on"}}
+	r = newCheck(t, ask, answerLine(t, "links_only.json"))
+	r.settle(t)
+	mustSay(t, r.out.String(), "  Choose the folder the links lead to, below, not the folder that holds the links.\n")
+}
+
+// On a Mac, Docker Desktop reads the folder as the person who runs it,
+// whichever user Songstress runs as, and the owner it shows inside is its own
+// view: running as that owner is never offered. chmod is, without sudo, on
+// the person's own folder.
+func TestOnAMacTheFoldersOwnerInsideDockerIsNeverOffered(t *testing.T) {
+	ask := &scriptedAsker{t: t, choices: []string{"Go on"}}
+	r := newCheck(t, ask, answerLine(t, "permission.json"))
+	r.check.mac = true
+	r.settle(t)
+	if want := []string{"Let every user on this machine read it: run chmod -R a+rX /srv/music now (it adds read access for all of them, and removes none)",
+		"Check again (after you fix it yourself)", "Go on without fixing it"}; !reflect.DeepEqual(ask.offered[0], want) {
+		t.Errorf("offered %q", ask.offered[0])
+	}
+	mustNotSay(t, r.out.String(), "sudo")
 }
 
 // chmod: the installer offers to run the command only when the installing
@@ -180,7 +269,7 @@ func TestChmodIsOfferedOnlyWhenTheInstallerCanRunIt(t *testing.T) {
 	if strings.Contains(strings.Join(ask.offered[0], "|"), "chmod") || r.script.Ran("chmod") != 0 {
 		t.Errorf("chmod offered outside the music folder: %q", ask.offered[0])
 	}
-	mustSay(t, r.out.String(), "Going on without fixing it: Songstress starts anyway, and says the same in the app until it can read the folder.")
+	mustSay(t, r.out.String(), "Going on without fixing it: Songstress starts anyway, and says the same in the app until it is fixed.")
 }
 
 // SELinux: :z is offered with what it does, never for a system folder; the
@@ -343,9 +432,10 @@ func answerAt(t *testing.T, name, dir string) preflighttest.Reply {
 
 // chmod -R a+rX on a home folder itself, on /, or on a top-level folder makes
 // everything in it readable by everyone (keys, mail): the installer never
-// offers to run it there, for the owner or for root. It shows the server's
-// words, and offers another folder and, as it can, the folder's owner. A
-// music folder inside a home is still offered chmod.
+// offers to run it there, for the owner or for root, nor says to run it (the
+// server's action does). It says why, and offers another folder and, as it
+// can, the folder's owner. A music folder inside a home is still offered
+// chmod.
 func TestChmodIsNeverOfferedOnASystemFolder(t *testing.T) {
 	for _, dir := range []string{"/home/ana", "/Users/ana", "/", "/srv"} {
 		for _, euid := range []int{1000, 0} {
@@ -362,7 +452,7 @@ func TestChmodIsNeverOfferedOnASystemFolder(t *testing.T) {
 				t.Errorf("%s as %d: offered %q", dir, euid, ask.offered[0])
 			}
 			mustSay(t, r.out.String(), dir+" is a system folder: the installer won't run chmod on it.")
-			mustSay(t, r.out.String(), "sudo chmod -R a+rX "+dir) // the server's words are still shown
+			mustNotSay(t, r.out.String(), "chmod -R")
 		}
 	}
 	ask := &scriptedAsker{t: t, choices: []string{"Let every user on this machine read it"}}

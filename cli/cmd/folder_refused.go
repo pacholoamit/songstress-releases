@@ -17,7 +17,6 @@ import (
 const (
 	refusedHeadline = "Docker can't open your music folder."
 	refusedSentence = "Docker refused to open %s for Songstress (it said: %s), so Songstress can't read anything in it, and can't start with it."
-	refusedChmod    = "Let Docker read it: %schmod -R a+rX %s (it adds read access for every user on this machine, and removes none)."
 	// On a Mac, Docker Desktop opens a folder only when macOS lets it (its
 	// privacy settings guard Desktop, Documents, Downloads and removable
 	// drives) and when the folder is in its file sharing (Settings ▸
@@ -43,11 +42,7 @@ func (c *folderCheck) showRefused(dir, reason string) {
 	c.say(ui.Styles.Warn.Render, refusedHeadline)
 	lines := []string{fmt.Sprintf(refusedSentence, dir, strings.TrimSuffix(reason, "."))}
 	if reason == permissionDenied && !systemFolder(dir) {
-		sudo := "sudo "
-		if c.mayChmod(dir) {
-			sudo = ""
-		}
-		lines = append(lines, fmt.Sprintf(refusedChmod, sudo, dir))
+		lines = append(lines, c.chmodLine("Docker", dir))
 	}
 	if c.mac {
 		lines = append(lines, refusedPrivacy)
