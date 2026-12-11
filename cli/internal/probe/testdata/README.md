@@ -39,6 +39,21 @@ disk, and `SONGSTRESS_MUSIC_HOST_DIR=/srv/music`.
   - `share_down`: EIO on nfs4.
   - `host_privacy`: EPERM on Docker Desktop's fakeowner.
 
+**`cmd_*.json`: the same checks from a newer server, whose answer has a
+`command`.** From songstress `4810f1c58` on, the action says in words what to
+do and the exact line to run or type is the answer's top-level `command` (""
+when there is none; two `.env` lines are one value with a line break). The
+files above come from servers before it, whose answers have no `command`. Each
+`cmd_<name>.json` is `<name>.json`'s facts and user passed to that commit's
+`answer()`; nothing else was changed. Two have no older twin:
+`cmd_permission_desktop.json` is `permission.json`'s facts as Docker Desktop for
+Mac gives them (`fs` `desktop_fuse`, `fs_type` `fakeowner`, as measured) with the
+Mac user 501:20 as the run user and as the owner shown (fakeowner shows every
+file as owned by whoever looks); `cmd_share_uid.json` is `share_owner.json`'s
+facts on an SMB share (`fs` and `fs_type` `cifs`, and the fix the server picks
+for one, `share_uid`). They were made by `library_access.py`'s own functions,
+never typed.
+
 **`docker_mount_refused.txt`: Docker, not the probe.** What `docker run` printed
 for the check on Docker Desktop for Mac when the music folder had mode 000: the
 daemon refused to mount it, so the probe never ran, and Docker exited 126. The

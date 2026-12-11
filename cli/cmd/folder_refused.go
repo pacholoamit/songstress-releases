@@ -45,18 +45,16 @@ func chmodFixes(reason string) bool {
 // showRefused says that Docker refused dir, why, and what fixes it.
 func (c *folderCheck) showRefused(dir, reason string) {
 	c.say(ui.Styles.Warn.Render, refusedHeadline)
-	lines := []string{fmt.Sprintf(refusedSentence, dir, strings.TrimSuffix(reason, "."))}
+	fmt.Fprintln(c.out, "  "+fmt.Sprintf(refusedSentence, dir, strings.TrimSuffix(reason, ".")))
 	if chmodFixes(reason) && !systemFolder(dir) {
-		lines = append(lines, c.chmodLine("Docker", dir))
+		line, command := c.chmodLine("Docker", dir)
+		printAction(c.out, line, command)
 	}
 	if c.mac {
-		lines = append(lines, refusedPrivacy)
+		fmt.Fprintln(c.out, "  "+refusedPrivacy)
 	}
 	if c.mac || strings.HasPrefix(reason, probe.MountsDenied) {
-		lines = append(lines, refusedSharing)
-	}
-	for _, line := range lines {
-		fmt.Fprintln(c.out, "  "+line)
+		fmt.Fprintln(c.out, "  "+refusedSharing)
 	}
 }
 

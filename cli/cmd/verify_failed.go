@@ -61,7 +61,7 @@ func printVerifyFailed(out io.Writer, a deploy.Answers, f failedRun) {
 			fmt.Fprintln(out, "  Songstress says: "+lib.Reason)
 		}
 		if lib.Action != "" && lib.AfterFix != "" {
-			fmt.Fprintln(out, "  to fix it: "+lib.Action)
+			printAction(out, "to fix it: "+lib.Action, lib.Command)
 		}
 		line(libraryNextStep(lib, f.again))
 	case unreachable:

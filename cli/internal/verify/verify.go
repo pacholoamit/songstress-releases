@@ -249,10 +249,11 @@ func (s Stack) library(ctx context.Context) error {
 // Action and AfterFix are the import's check, when the server has one: the
 // one thing to do, and what follows the fix ("check_again": Check again in
 // Songstress sees it; "restart": Songstress must start again). Both "" when
-// it has none.
+// it has none. Command is the action's exact line to run or type, which a
+// newer server says apart from it ("" when it has none, or says it inside).
 type LibraryError struct {
-	Code, Reason     string
-	Action, AfterFix string
+	Code, Reason              string
+	Action, Command, AfterFix string
 }
 
 // readCheck fills lib's Action and AfterFix from the check the server keeps
@@ -269,9 +270,10 @@ func (s Stack) readCheck(ctx context.Context, token string, lib *LibraryError) {
 		Current []struct {
 			Status string `json:"status"`
 			Check  *struct {
-				Code   string `json:"code"`
-				Action string `json:"action"`
-				Facts  struct {
+				Code    string `json:"code"`
+				Action  string `json:"action"`
+				Command string `json:"command"`
+				Facts   struct {
 					AfterFix string `json:"after_fix"`
 				} `json:"facts"`
 			} `json:"check"`
@@ -286,7 +288,7 @@ func (s Stack) readCheck(ctx context.Context, token string, lib *LibraryError) {
 			continue
 		}
 		if c.Facts.AfterFix == "check_again" || c.Facts.AfterFix == "restart" {
-			lib.Action, lib.AfterFix = c.Action, c.Facts.AfterFix
+			lib.Action, lib.Command, lib.AfterFix = c.Action, c.Command, c.Facts.AfterFix
 		}
 		return
 	}

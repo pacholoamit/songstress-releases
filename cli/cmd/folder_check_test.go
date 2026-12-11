@@ -122,8 +122,8 @@ const serverAction = ""
 
 // The installer's lines for what to do, by answer, with --yes.
 var withYes = map[string]string{
-	"permission.json":   "  Let Songstress read it: chmod -R a+rX /srv/music (it adds read access for every user on this machine, and removes none).",
-	"cli_mode000.json":  "  Let Songstress read it: chmod -R a+rX /srv/music (it adds read access for every user on this machine, and removes none).",
+	"permission.json":   "  Let Songstress read it by running this (it adds read access for every user on this machine, and removes none):\nchmod -R a+rX /srv/music",
+	"cli_mode000.json":  "  Let Songstress read it by running this (it adds read access for every user on this machine, and removes none):\nchmod -R a+rX /srv/music",
 	"empty.json":        "  To use the folder that holds your music, run the installer again with --music-dir set to it.",
 	"cli_empty.json":    "  To use the folder that holds your music, run the installer again with --music-dir set to it.",
 	"no_audio.json":     "  To use the folder that holds your music, run the installer again with --music-dir set to it.",
@@ -175,7 +175,8 @@ func TestWithYesChmodSaysSudoOnlyWhenItIsNeeded(t *testing.T) {
 	r := newCheck(t, nil, answerLine(t, "permission.json"))
 	r.check.owner = func(string) (int, bool) { return 501, true }
 	r.settle(t)
-	mustSay(t, r.out.String(), "  Let Songstress read it: sudo chmod -R a+rX /srv/music (it adds")
+	mustSay(t, r.out.String(), "  Let Songstress read it by running this (it adds read access for every user on this machine, and removes none):\n"+
+		"sudo chmod -R a+rX /srv/music\n")
 
 	r = newCheck(t, nil, answerAt(t, "permission.json", "/home/ana"))
 	r.a.MusicDir = "/home/ana"
@@ -213,20 +214,77 @@ func TestAskedTheOffersStandInForEditingTheFiles(t *testing.T) {
 	mustSay(t, r.out.String(), "  Choose the folder the links lead to, below, not the folder that holds the links.\n")
 }
 
-// On a Mac, Docker Desktop reads the folder as the person who runs it,
-// whichever user Songstress runs as, and the owner it shows inside is its own
-// view: running as that owner is never offered. chmod is, without sudo, on
-// the person's own folder.
-func TestOnAMacTheFoldersOwnerInsideDockerIsNeverOffered(t *testing.T) {
+// On Docker Desktop (the answer's fs names its file sharing, as the server
+// decides it) every file shows as owned by whoever looks, and the files are
+// the person's own: the owner shown is never offered as the run user, and
+// chmod on one's own folder has no sudo, as the server's own words for it.
+func TestOnDockerDesktopTheFoldersOwnerIsNeverOffered(t *testing.T) {
+	line := answerLine(t, "permission.json")
+	line.Out = strings.Replace(line.Out, `"fs": "local"`, `"fs": "desktop_fuse"`, 1)
 	ask := &scriptedAsker{t: t, choices: []string{"Go on"}}
-	r := newCheck(t, ask, answerLine(t, "permission.json"))
-	r.check.mac = true
+	r := newCheck(t, ask, line)
 	r.settle(t)
 	if want := []string{"Let every user on this machine read it: run chmod -R a+rX /srv/music now (it adds read access for all of them, and removes none)",
 		"Check again (after you fix it yourself)", "Go on without fixing it"}; !reflect.DeepEqual(ask.offered[0], want) {
 		t.Errorf("offered %q", ask.offered[0])
 	}
 	mustNotSay(t, r.out.String(), "sudo")
+
+	r = newCheck(t, nil, answerLine(t, "cmd_permission_desktop.json"))
+	r.settle(t)
+	mustSay(t, r.out.String(), "  Docker Desktop shares /srv/music (/music inside Songstress), but its permissions keep Songstress out.\n"+
+		"  Let Songstress read it by running this (it adds read access for every user on this machine, and removes none):\n"+
+		"chmod -R a+rX /srv/music\n")
+	mustNotSay(t, r.out.String(), "sudo", "owner", "user 501", "user 1000")
+}
+
+// A newer server's answer says the command apart from its action. Where the
+// installer shows the server's action, the command follows it on lines of its
+// own, nothing glued to it, to copy as it is (two .env lines stay two lines).
+// Where the installer says what to do in its own terms, the server's command
+// (a compose one) isn't shown, and chmod is the installer's own, once; so is
+// a remount's restart, which the installer does itself. An older server's
+// answer, which has no command, prints as before.
+func TestTheAnswersCommandIsPrintedToCopy(t *testing.T) {
+	out := func(ask folderAsker, line preflighttest.Reply) string {
+		r := newCheck(t, ask, line)
+		r.settle(t)
+		return r.out.String()
+	}
+	for _, ask := range []folderAsker{nil, &scriptedAsker{t: t, choices: []string{"Go on"}}} {
+		mustSay(t, out(ask, answerLine(t, "cmd_share_uid.json")), "  Mount the share for user 1000: add these options to its "+
+			"mount options on your server (in /etc/fstab, say), mount it again, then restart Songstress with docker compose restart.\n"+
+			"uid=1000,gid=1000\n")
+	}
+	mustSay(t, out(nil, answerLine(t, "cmd_share_down.json")), "  Mount it again on your server, then restart Songstress: "+
+		"Docker keeps the folder it found when Songstress started.\n• Going on")
+	mustSay(t, out(nil, answerLine(t, "share_down.json")), "found when Songstress started.\n• Going on")
+	mustSay(t, out(nil, answerLine(t, "cmd_host_privacy.json")), "then restart Docker Desktop.\n• Going on")
+
+	// A fix a newer server adds: its action and its command as given.
+	line := answerLine(t, "cmd_rootless.json")
+	line.Out = strings.Replace(line.Out, `"fix": "puid_root"`, `"fix": "a_newer_fix"`, 1)
+	mustSay(t, out(nil, line), "  Set these two lines in the .env file beside compose.yaml, then run docker compose up -d. "+
+		"In rootless Docker, user 0 inside Songstress is you, not the server’s root.\nPUID=0\nPGID=0\n• Going on")
+
+	for _, f := range []string{"cmd_empty.json", "cmd_no_audio.json", "cmd_links_only.json", "cmd_selinux.json",
+		"cmd_rootless.json", "cmd_share_owner.json", "cmd_share_down.json"} {
+		mustNotSay(t, out(nil, answerLine(t, f)), "docker compose", "PUID=", "${MUSIC_DIR}", ".env")
+		mustNotSay(t, out(&scriptedAsker{t: t, choices: []string{"Go on"}}, answerLine(t, f)), "docker compose", "PUID=",
+			"${MUSIC_DIR}", ".env")
+	}
+
+	got := out(nil, answerLine(t, "cmd_permission.json"))
+	mustSay(t, got, "  Let Songstress read it by running this (it adds read access for every user on this machine, and removes none):\n"+
+		"chmod -R a+rX /srv/music\n• Going on")
+	if strings.Count(got, "chmod -R a+rX") != 1 {
+		t.Errorf("the command said more than once:\n%s", got)
+	}
+	// A path a shell would split is quoted, as the server quotes it.
+	r := newCheck(t, nil, answerAt(t, "cmd_permission.json", "/srv/my music"))
+	r.a.MusicDir = "/srv/my music"
+	r.settle(t)
+	mustSay(t, r.out.String(), ":\nchmod -R a+rX '/srv/my music'\n")
 }
 
 // chmod: the installer offers to run the command only when the installing
@@ -464,5 +522,23 @@ func TestChmodIsNeverOfferedOnASystemFolder(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(ask.offered[0], "|"), "Choose another music folder") {
 		t.Errorf("another folder offered beside a chmod that may run: %q", ask.offered[0])
+	}
+}
+
+// A path in a command is one shell word, quoted as the server quotes its own
+// (Python's shlex.quote gave each of these).
+func TestAPathInACommandIsQuotedAsTheServerQuotesIt(t *testing.T) {
+	for in, want := range map[string]string{
+		"/srv/music":           "/srv/music",
+		"/Users/ana/My Music":  "'/Users/ana/My Music'",
+		"/Volumes/Ana's Music": `'/Volumes/Ana'"'"'s Music'`,
+		"":                     "''",
+		"/srv/m$x":             "'/srv/m$x'",
+		"/srv/música":          "'/srv/música'",
+		"a@b%c+d=e:f,g./h_-i":  "a@b%c+d=e:f,g./h_-i",
+	} {
+		if got := shellWord(in); got != want {
+			t.Errorf("%q: %s, want %s", in, got, want)
+		}
 	}
 }

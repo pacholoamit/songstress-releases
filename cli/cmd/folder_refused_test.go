@@ -47,7 +47,7 @@ func TestWithYesAFolderDockerCantOpenStopsTheInstall(t *testing.T) {
 	for _, want := range []string{
 		"• Docker can't open your music folder.\n",
 		"  Docker refused to open /srv/music for Songstress (it said: permission denied), so Songstress can't read anything in it, and can't start with it.\n",
-		"  Let Docker read it: chmod -R a+rX /srv/music (it adds read access for every user on this machine, and removes none).\n",
+		"  Let Docker read it by running this (it adds read access for every user on this machine, and removes none):\nchmod -R a+rX /srv/music\n",
 		"  If it is in Desktop, Documents or Downloads, or on a removable drive, macOS may be keeping Docker out: open System Settings ▸ Privacy & Security, allow Docker under Files and Folders or Full Disk Access, then restart Docker Desktop.\n",
 		"  Docker Desktop opens only the folders listed in its Settings ▸ Resources ▸ File sharing, and what is inside them: add this one there if it isn't.\n",
 	} {
@@ -66,7 +66,7 @@ func TestWithYesAFolderDockerCantOpenStopsTheInstall(t *testing.T) {
 	r = newCheck(t, nil, refusal(t, "permission denied"))
 	r.check.owner = func(string) (int, bool) { return 501, true }
 	_ = r.check.settle(&r.a)
-	mustSay(t, r.out.String(), "  Let Docker read it: sudo chmod -R a+rX /srv/music (it adds")
+	mustSay(t, r.out.String(), "removes none):\nsudo chmod -R a+rX /srv/music\n")
 	mustNotSay(t, r.out.String(), "macOS", "File sharing")
 	r = newCheck(t, nil, refusal(t, "operation not permitted"))
 	r.check.mac = true
@@ -131,7 +131,8 @@ func TestAFolderDockerOpenedBeforeGetsChmodToo(t *testing.T) {
 		t.Fatalf("settle: %v", err)
 	}
 	mustSay(t, r.out.String(), "(it said: file exists)")
-	mustSay(t, r.out.String(), "  Let Docker read it: chmod -R a+rX /srv/music (it adds read access for every user on this machine, and removes none).\n")
+	mustSay(t, r.out.String(), "  Let Docker read it by running this (it adds read access for every user on this machine, and removes none):\n"+
+		"chmod -R a+rX /srv/music\n")
 
 	ask := &scriptedAsker{t: t, choices: []string{"Let every user on this machine read it"}}
 	r = newCheck(t, ask, refusal(t, "file exists"), answerLine(t, "ok.json"))

@@ -49,6 +49,10 @@ type Facts struct {
 	OwnerUID *int   `json:"owner_uid"`
 	OwnerGID *int   `json:"owner_gid"`
 	Mode     string `json:"mode"`
+	// FS is the kind of filesystem the probe's mount table names: local, nfs,
+	// desktop_fuse (Docker Desktop's file sharing, where every file shows as
+	// owned by whoever looks), unknown, ….
+	FS string `json:"fs"`
 }
 
 // User is who the probe checked as: the user Songstress would run as.
@@ -65,7 +69,12 @@ type Answer struct {
 	Headline string `json:"headline"`
 	Sentence string `json:"sentence"`
 	Action   string `json:"action"`
-	User     User   `json:"user"`
+	// Command is the exact line the action has the person run or type, apart
+	// from it (two .env lines are one value with a line break); "" when it has
+	// none, and from servers before songstress 4810f1c58, whose action wrote
+	// its command out.
+	Command string `json:"command"`
+	User    User   `json:"user"`
 }
 
 // Readable: Songstress can read the folder.

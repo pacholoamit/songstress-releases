@@ -33,6 +33,18 @@ var fixtures = []struct {
 	{"share_owner.json", "share_refused", "share_owner", 1},
 	{"share_down.json", "share_down", "remount", 1},
 	{"host_privacy.json", "host_privacy", "privacy", 1},
+	{"cmd_ok.json", "ok", "none", 0},
+	{"cmd_permission.json", "permission", "chmod", 1},
+	{"cmd_permission_desktop.json", "permission", "chmod", 1},
+	{"cmd_empty.json", "empty", "music_dir", 1},
+	{"cmd_no_audio.json", "no_audio", "music_dir", 1},
+	{"cmd_links_only.json", "links_only", "real_folder", 1},
+	{"cmd_selinux.json", "selinux", "selinux_label", 1},
+	{"cmd_rootless.json", "rootless", "puid_root", 1},
+	{"cmd_share_owner.json", "share_refused", "share_owner", 1},
+	{"cmd_share_down.json", "share_down", "remount", 1},
+	{"cmd_share_uid.json", "share_refused", "share_uid", 1},
+	{"cmd_host_privacy.json", "host_privacy", "privacy", 1},
 }
 
 func fixture(t *testing.T, name string) string {
@@ -60,7 +72,7 @@ func TestEveryAnswerIsReadAsTheServerWroteIt(t *testing.T) {
 			t.Errorf("%s: kind %v (%s), want an answer", f.file, got.Kind, got.Detail)
 			continue
 		}
-		var raw struct{ Code, Headline, Sentence, Action string }
+		var raw struct{ Code, Headline, Sentence, Action, Command string }
 		if err := json.Unmarshal([]byte(line), &raw); err != nil {
 			t.Fatal(err)
 		}
@@ -68,8 +80,8 @@ func TestEveryAnswerIsReadAsTheServerWroteIt(t *testing.T) {
 		if a.Code != f.code || a.Facts.Fix != f.fix {
 			t.Errorf("%s: %s/%s, want %s/%s", f.file, a.Code, a.Facts.Fix, f.code, f.fix)
 		}
-		if a.Headline != raw.Headline || a.Sentence != raw.Sentence || a.Action != raw.Action {
-			t.Errorf("%s: the words changed on the way:\n%q\n%q\n%q", f.file, a.Headline, a.Sentence, a.Action)
+		if a.Headline != raw.Headline || a.Sentence != raw.Sentence || a.Action != raw.Action || a.Command != raw.Command {
+			t.Errorf("%s: the words changed on the way:\n%q\n%q\n%q\n%q", f.file, a.Headline, a.Sentence, a.Action, a.Command)
 		}
 		if a.Readable() != (f.code == "ok") {
 			t.Errorf("%s: Readable() = %v", f.file, a.Readable())
@@ -85,6 +97,27 @@ func TestEveryAnswerIsReadAsTheServerWroteIt(t *testing.T) {
 	s := Parse(fixture(t, "share_owner.json"), exit(1)).Answer
 	if s.Facts.OwnerUID == nil || *s.Facts.OwnerUID != 1001 || s.Facts.OwnerGID == nil || *s.Facts.OwnerGID != 1001 {
 		t.Errorf("share owner facts: %+v", s.Facts)
+	}
+}
+
+// A newer server says the action's command apart from it: read exactly, two
+// .env lines as one value with a line break; an older server's answer has
+// none (""). Its facts name Docker Desktop's file sharing (fs desktop_fuse).
+func TestTheCommandIsReadAsTheServerWroteIt(t *testing.T) {
+	for file, want := range map[string]string{"permission.json": "", "rootless.json": "",
+		"cmd_permission.json": "sudo chmod -R a+rX /srv/music", "cmd_permission_desktop.json": "chmod -R a+rX /srv/music",
+		"cmd_rootless.json": "PUID=0\nPGID=0", "cmd_share_owner.json": "PUID=1001\nPGID=1001",
+		"cmd_share_down.json": "docker compose restart", "cmd_share_uid.json": "uid=1000,gid=1000",
+		"cmd_host_privacy.json": ""} {
+		if got := Parse(fixture(t, file), exit(1)).Answer.Command; got != want {
+			t.Errorf("%s: command %q, want %q", file, got, want)
+		}
+	}
+	for file, want := range map[string]string{"permission.json": "local", "cmd_permission_desktop.json": "desktop_fuse",
+		"host_privacy.json": "desktop_fuse", "cli_mode000.json": "unknown"} {
+		if got := Parse(fixture(t, file), exit(1)).Answer.Facts.FS; got != want {
+			t.Errorf("%s: fs %q, want %q", file, got, want)
+		}
 	}
 }
 

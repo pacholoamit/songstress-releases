@@ -118,8 +118,8 @@ func (c *folderCheck) show(a deploy.Answers, ans probe.Answer) {
 	if no := systemRefusal(a, ans); no != "" {
 		c.say(ui.Styles.Warn.Render, no)
 	}
-	if line := c.action(a, ans); line != "" {
-		fmt.Fprintln(c.out, "  "+line)
+	if line, command := c.action(a, ans); line != "" {
+		printAction(c.out, line, command)
 	}
 }
 
@@ -187,6 +187,10 @@ func (c *folderCheck) offers(a deploy.Answers, ans probe.Answer) []offer {
 	return nil
 }
 
+// desktopFS is the probe's fs for Docker Desktop's file sharing, where every
+// file shows as owned by whoever looks.
+const desktopFS = "desktop_fuse"
+
 // permissionOffers: run chmod when the installing user may (root, or the
 // folder's owner) and the folder is the music folder or in it; and run as the
 // folder's owner when that is someone else than the run user, and not root.
@@ -195,7 +199,8 @@ func (c *folderCheck) offers(a deploy.Answers, ans probe.Answer) []offer {
 // never runs it there, and offers another folder instead. On a Mac, Docker
 // Desktop opens files as the person running it, whoever Songstress runs as,
 // and the owner the probe sees is Docker Desktop's own view: running as that
-// owner changes nothing, and is never offered.
+// owner changes nothing, and is never offered. Nor wherever the answer's fs
+// is Docker Desktop's file sharing (desktopFS), whose words name no owner.
 func (c *folderCheck) permissionOffers(a deploy.Answers, ans probe.Answer, system bool) []offer {
 	var offers []offer
 	dir := ans.Facts.HostFolder
@@ -203,7 +208,7 @@ func (c *folderCheck) permissionOffers(a deploy.Answers, ans probe.Answer, syste
 		offers = append(offers, c.chmodOffer(dir))
 	}
 	uid, gid := ans.Facts.OwnerUID, ans.Facts.OwnerGID
-	if !c.mac && uid != nil && gid != nil && *uid != 0 && *uid != ans.User.UID {
+	if !c.mac && ans.Facts.FS != desktopFS && uid != nil && gid != nil && *uid != 0 && *uid != ans.User.UID {
 		offers = append(offers, runAsOffer(fmt.Sprintf(ownerOffer, *uid, *gid), *uid, *gid))
 	}
 	if system {

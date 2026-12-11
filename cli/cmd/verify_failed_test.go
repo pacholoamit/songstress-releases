@@ -115,11 +115,29 @@ func TestAFailedVerifyFollowsTheServersCheck(t *testing.T) {
 	mustSay(t, out, "  to fix it: On your server, run: sudo chmod -R a+rX /srv/music.\n")
 	mustSay(t, out, "  next step: fix it, then press Check again in Songstress (setup, or Manage ▸ Library): no re-run needed\n")
 	out = run(&verify.LibraryError{Code: "selinux", Reason: "r", Action: "Add :z.", AfterFix: "restart"})
-	mustSay(t, out, "  to fix it: Add :z.\n")
+	mustSay(t, out, "  to fix it: Add :z.\n  next step:") // no command: nothing between
 	mustSay(t, out, "  next step: fix it, then run this installer again: `songstress install --install-dir /srv/songstress`\n")
 	out = run(&verify.LibraryError{Code: "permission", Reason: "r"})
 	mustSay(t, out, "  next step: fix that, then re-run `songstress install --install-dir /srv/songstress`: it checks the folder again")
 	if strings.Contains(out, "to fix it:") {
 		t.Errorf("no check, no action line:\n%s", out)
 	}
+}
+
+// A newer server's check says its command apart from the action: it is
+// printed under the action on lines of its own, nothing glued to it, as the
+// person copies it (two .env lines stay two lines).
+func TestAFailedVerifyPrintsTheChecksCommandToCopy(t *testing.T) {
+	run := func(lib *verify.LibraryError) string {
+		return failedOutput(failedRun{err: lib, answering: true, again: "songstress install --install-dir /srv/songstress"})
+	}
+	out := run(&verify.LibraryError{Code: "rootless", Reason: "r", AfterFix: "restart",
+		Action:  "Set these two lines in the .env file beside compose.yaml, then run docker compose up -d.",
+		Command: "PUID=0\nPGID=0"})
+	mustSay(t, out, "  to fix it: Set these two lines in the .env file beside compose.yaml, then run docker compose up -d.\n"+
+		"PUID=0\nPGID=0\n  next step:")
+	out = run(&verify.LibraryError{Code: "permission", Reason: "r", AfterFix: "check_again",
+		Action:  "On your computer, let every user read your music folder and what is in it. That only adds read access.",
+		Command: "chmod -R a+rX '/Users/ana/My Music'"})
+	mustSay(t, out, "That only adds read access.\nchmod -R a+rX '/Users/ana/My Music'\n  next step:")
 }

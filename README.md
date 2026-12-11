@@ -316,14 +316,16 @@ Before anything is written, the installer runs Songstress's own check of your
 music folder. It runs in a throwaway container with the folder read-only and no
 network, as the user Songstress will run as. If Songstress can't read the
 folder, or finds nothing in it to play, you see Songstress's own words: what is
-wrong, and how to fix it. The installer then offers what it can do itself, each
+wrong, and how to fix it, with any command or line to type on a line of its
+own, to copy as it is. The installer then offers what it can do itself, each
 only if you say yes:
 
 - let every user on the machine read the folder (`chmod -R a+rX`), when you own
   it or install as root. It never offers this for a system folder: `/`, a
   top-level folder like `/srv`, or a home folder itself, where it would make
   everything readable, keys and mail too. There it offers another folder;
-- run Songstress as the folder's owner, as the owner of a network share, or as
+- run Songstress as the folder's owner (never on Docker Desktop, where every
+  file shows as owned by whoever looks), as the owner of a network share, or as
   user 0 in rootless Docker;
 - add `:z` to the music line for SELinux, never for a system folder like
   `/home`;

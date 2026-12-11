@@ -55,13 +55,22 @@ func TestAnUnreadableLibraryCarriesTheServersCheck(t *testing.T) {
 	if !errors.As(err, &lib) {
 		t.Fatalf("got %v", err)
 	}
-	if lib.Action != "On your server, run: sudo chmod -R a+rX /srv/music." || lib.AfterFix != "check_again" {
+	if lib.Action != "On your server, run: sudo chmod -R a+rX /srv/music." || lib.AfterFix != "check_again" || lib.Command != "" {
 		t.Errorf("got %+v", lib)
 	}
 	f.imports = `{"current":[{"library":"main","status":"unreadable","check":{"code":"selinux","action":"Add :z.","facts":{"after_fix":"restart"}}}]}`
 	_ = errors.As(quick(f.start(t).URL).Run(context.Background(), short), &lib)
 	if lib.Action != "Add :z." || lib.AfterFix != "restart" {
 		t.Errorf("restart: %+v", lib)
+	}
+	// A newer server says the command apart from the action: its exact line,
+	// two .env lines as one value with a line break.
+	f.imports = `{"current":[{"library":"main","status":"unreadable","check":{"code":"rootless",` +
+		`"action":"Set these two lines in the .env file beside compose.yaml, then run docker compose up -d.",` +
+		`"command":"PUID=0\nPGID=0","facts":{"after_fix":"restart"}}}]}`
+	_ = errors.As(quick(f.start(t).URL).Run(context.Background(), short), &lib)
+	if lib.Command != "PUID=0\nPGID=0" || lib.Action != "Set these two lines in the .env file beside compose.yaml, then run docker compose up -d." {
+		t.Errorf("command: %+v", lib)
 	}
 }
 
@@ -80,7 +89,7 @@ func TestNoCheckLeavesTheLibraryErrorAsItWas(t *testing.T) {
 		if !errors.As(quick(f.start(t).URL).Run(context.Background(), short), &lib) {
 			t.Fatalf("%s: not a LibraryError", name)
 		}
-		if lib.Action != "" || lib.AfterFix != "" || lib.Code != "permission" {
+		if lib.Action != "" || lib.Command != "" || lib.AfterFix != "" || lib.Code != "permission" {
 			t.Errorf("%s: %+v", name, lib)
 		}
 	}
