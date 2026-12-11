@@ -122,6 +122,25 @@ func TestAFolderDockerCantOpenGetsWhatNow(t *testing.T) {
 	}
 }
 
+// Docker Desktop said "file exists", not "permission denied", for a folder it
+// had open a minute before whose permissions now keep it out (on a Mac: mode
+// 000 again just after a chmod let it in): chmod fixes it the same way.
+func TestAFolderDockerOpenedBeforeGetsChmodToo(t *testing.T) {
+	r := newCheck(t, nil, refusal(t, "file exists"))
+	if err := r.check.settle(&r.a); !errors.Is(err, errFolderRefused) {
+		t.Fatalf("settle: %v", err)
+	}
+	mustSay(t, r.out.String(), "(it said: file exists)")
+	mustSay(t, r.out.String(), "  Let Docker read it: chmod -R a+rX /srv/music (it adds read access for every user on this machine, and removes none).\n")
+
+	ask := &scriptedAsker{t: t, choices: []string{"Let every user on this machine read it"}}
+	r = newCheck(t, ask, refusal(t, "file exists"), answerLine(t, "ok.json"))
+	r.settle(t)
+	if r.script.Ran("chmod -R a+rX /srv/music") != 1 || r.script.Ran(probeCmd) != 2 {
+		t.Errorf("calls %q", r.script.Calls)
+	}
+}
+
 // Any other reason Docker couldn't start the check: the check could not run,
 // in the daemon's own words, and the install goes on as before.
 func TestACheckDockerCouldNotStartSaysWhy(t *testing.T) {

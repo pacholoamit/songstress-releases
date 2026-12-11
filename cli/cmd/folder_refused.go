@@ -33,15 +33,20 @@ const (
 var errFolderRefused = errors.New("not installing: Docker can't open your music folder, so Songstress couldn't start " +
 	"(above: what to do); fix it, then run the installer again — this run wrote nothing")
 
-// permissionDenied is Docker's reason when the folder's permissions keep its
-// file sharing out: chmod fixes that one.
-var permissionDenied = syscall.EACCES.Error()
+// chmodFixes: Docker's reason is the folder's permissions keeping its file
+// sharing out, which chmod fixes: "permission denied", or "file exists", which
+// Docker Desktop said instead for a folder it had open a minute before (on a
+// Mac: mode 000 again just after a chmod let it in; half an hour later it said
+// "permission denied" again).
+func chmodFixes(reason string) bool {
+	return reason == syscall.EACCES.Error() || reason == syscall.EEXIST.Error()
+}
 
 // showRefused says that Docker refused dir, why, and what fixes it.
 func (c *folderCheck) showRefused(dir, reason string) {
 	c.say(ui.Styles.Warn.Render, refusedHeadline)
 	lines := []string{fmt.Sprintf(refusedSentence, dir, strings.TrimSuffix(reason, "."))}
-	if reason == permissionDenied && !systemFolder(dir) {
+	if chmodFixes(reason) && !systemFolder(dir) {
 		lines = append(lines, c.chmodLine("Docker", dir))
 	}
 	if c.mac {
@@ -59,7 +64,7 @@ func (c *folderCheck) showRefused(dir, reason string) {
 // installer may run it, and always another folder.
 func (c *folderCheck) refusedOffers(a deploy.Answers, reason string) []offer {
 	var offers []offer
-	if reason == permissionDenied {
+	if chmodFixes(reason) {
 		if systemFolder(a.MusicDir) {
 			c.say(ui.Styles.Warn.Render, fmt.Sprintf(systemNoMod, a.MusicDir))
 		} else if c.mayChmod(a.MusicDir) {
