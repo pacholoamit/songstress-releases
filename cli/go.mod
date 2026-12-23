@@ -2,6 +2,11 @@ module github.com/pacholoamit/songstress-releases/cli
 
 go 1.26.4
 
+// The newest patch of Go 1.26, for its security fixes: cli.yml builds the
+// releases with it, and `go build` of this source fetches it, so both make the
+// same binary.
+toolchain go1.26.12
+
 require (
 	charm.land/bubbletea/v2 v2.0.2
 	charm.land/huh/v2 v2.0.3
