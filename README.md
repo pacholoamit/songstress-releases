@@ -440,7 +440,7 @@ Create a `compose.yaml`:
 ```yaml
 services:
   songstress:
-    image: ghcr.io/pacholoamit/songstress:v0.57.0
+    image: ghcr.io/pacholoamit/songstress:v0.58.0
     container_name: songstress
     env_file: .env
     environment:
