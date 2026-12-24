@@ -16,6 +16,14 @@ SONGSTRESS_PORT=8090
 VOICE_PORT=8093
 ENABLE_TELEMETRY=true
 
+# ── memory ───────────────────────────────────────────────────────────────────
+# The most memory Songstress may use: three quarters of the memory Docker has,
+# at most 4g. Change it here and re-run the installer: it keeps yours.
+SONGSTRESS_MEM_LIMIT=4g
+# Its /tmp, in memory and counted inside that ceiling: half of it, at most 1536m.
+# Change it here and re-run the installer: it keeps yours.
+SONGSTRESS_TMP_SIZE=1536m
+
 # ── app admin (sign-in for web, desktop & mobile) ────────────────────────────
 # admin is created in-app on first client connect
 SONGSTRESS_ADMIN_EMAIL=
@@ -36,7 +44,7 @@ SMTP_TO=ops@example.com
 SMTP_STARTTLS=true
 
 # ── your settings ────────────────────────────────────────────────────────────
-# Add any of the README's "Settings" below (LOG_LEVEL, SONGSTRESS_MEM_LIMIT,
+# Add any of the README's "Settings" below (LOG_LEVEL, SONGSTRESS_CPUS,
 # SPOTIFY_CLIENT_ID, …); a re-run writes them back unchanged.
 
 ### file: compose.yaml
@@ -63,6 +71,9 @@ services:
       - TZ=${TZ}
       - PUID=${PUID}
       - PGID=${PGID}
+      # The music folder's path on this machine, so Songstress names it as you
+      # know it when it can't read it (inside, it is /music).
+      - SONGSTRESS_MUSIC_HOST_DIR=${MUSIC_DIR}
       - SONGSTRESS_ADMIN_EMAIL=${SONGSTRESS_ADMIN_EMAIL}
       - SONGSTRESS_ADMIN_PASSWORD=${SONGSTRESS_ADMIN_PASSWORD}
       # Public URL — the origin your reverse proxy / tunnel serves this on. Sets
@@ -94,6 +105,7 @@ services:
       - TRANSCODE_LIVE_MAX=${TRANSCODE_LIVE_MAX:-8}
       - TRANSCODE_EXACT=${TRANSCODE_EXACT:-0}
       - ARTWORK_CACHE_MB=${ARTWORK_CACHE_MB:-2048}
+      - GOMEMLIMIT=${GOMEMLIMIT:-}
       - UPDATE_CHECK=${UPDATE_CHECK:-on}
       - VOICE_STUN=${VOICE_STUN:-}
       # Acquisition engine: seeds the dashboard's settings on first boot only.
@@ -102,6 +114,7 @@ services:
       - DURATION_TOLERANCE_S=${DURATION_TOLERANCE_S:-3}
       - SERVICE_ORDER=${SERVICE_ORDER:-}
       - SPOTIFLAC_SOURCES=${SPOTIFLAC_SOURCES:-}
+      - UPGRADE_IMPORTED=${UPGRADE_IMPORTED:-true}
       - DISCOGRAPHY_OUTPUT_TEMPLATE=${DISCOGRAPHY_OUTPUT_TEMPLATE:-}
       - FILENAME_TEMPLATE=${FILENAME_TEMPLATE:-}
       - RETRY_TRANSIENT_HOURS=${RETRY_TRANSIENT_HOURS:-6}

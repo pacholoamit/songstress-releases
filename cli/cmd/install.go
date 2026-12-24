@@ -35,6 +35,7 @@ type installFlags struct {
 	Telemetry       bool
 	SongstressImage string
 	PublicURL       string
+	PUID, PGID      int
 }
 
 // installURL is the one-line installer: it fetches the newest CLI, which pins
@@ -56,9 +57,10 @@ dashboard and the acquisition worker. It publishes two ports: the dashboard's
 (--port) and Jam voice's (--voice-port, UDP and the same TCP port), where
 people in a Jam talk to each other. Re-running is safe: passwords, keys and
 your data are kept, the earlier answers are the defaults, and the files a
-re-run replaces are kept in previous/. Success means the server answers, its
-worker reports in, and it serves your library itself — not just that a
-container started.
+re-run replaces are kept in previous/. Before anything is written, the image
+checks that it can read your music folder, as the user it will run as
+(--puid, --pgid). Success means the server answers, its worker reports in,
+and it serves your library itself — not just that a container started.
 
 Acquisition providers work out of the box. To override one of the image's
 built-in keys, set SONGSTRESS_COMMUNITY_API_KEY, SONGSTRESS_QOBUZ_APP_ID or
@@ -91,6 +93,8 @@ kept by later re-runs.`,
 	c.Flags().BoolVar(&f.Telemetry, "telemetry", true, "share diagnostics, with each signed-in person's name, email, username, role and account ID, the server's ID and address, and each device's model, system, app version and IP address")
 	c.Flags().StringVar(&f.SongstressImage, "songstress-image", "", "override the pinned songstress image (testing)")
 	c.Flags().StringVar(&f.PublicURL, "public-url", "", "SONGSTRESS_PUBLIC_URL — where your proxy/tunnel serves Songstress, for emailed links")
+	c.Flags().IntVar(&f.PUID, "puid", 0, "run Songstress as this user id (PUID; default: you, or the music folder's owner when you install as root); a re-run keeps it")
+	c.Flags().IntVar(&f.PGID, "pgid", 0, "run Songstress with this group id (PGID; default: yours, or the music folder's group when you install as root); a re-run keeps it")
 	rootCmd.AddCommand(c)
 }
 
@@ -189,6 +193,10 @@ type installRun struct {
 	pre           preflight.Result
 	// adminChosen / keptAdmin: how the summary describes the sign-in.
 	adminChosen, keptAdmin bool
+	// run runs the host's commands (Docker's); nil is preflight.DefaultRunner.
+	run preflight.Runner
+	// dockerMemory is the memory Docker has, in bytes (0 = it didn't say).
+	dockerMemory int64
 }
 
 func (r *installRun) note(line string) { fmt.Fprintln(r.out, ui.Styles.Dim.Render("• "+line)) }
@@ -197,6 +205,9 @@ func (r *installRun) warn(line string) { fmt.Fprintln(r.out, ui.Styles.Warn.Rend
 // prepare finds the install directory and what's already in it, picks the
 // image, and checks Docker — before a single question about the stack.
 func (r *installRun) prepare(f *installFlags) error {
+	if r.run == nil {
+		r.run = preflight.DefaultRunner
+	}
 	var err error
 	if r.m, err = deploy.LoadManifest(); err != nil {
 		return err
@@ -245,6 +256,12 @@ func (r *installRun) prepare(f *installFlags) error {
 		}
 		r.warn(r.pre.Problem.Error())
 	}
+	if r.pre.DockerOK {
+		r.dockerMemory = preflight.DockerMemory(r.run)
+	}
+	if w := memoryWarning(r.dockerMemory); w != "" {
+		r.warn(w)
+	}
 	return nil
 }
 
@@ -258,6 +275,10 @@ func (r *installRun) decide(f installFlags) (deploy.Answers, deploy.Secrets, err
 	if err != nil {
 		return a, given, err
 	}
+	if err := runAs(&a, f, r.prev, r.changed); err != nil {
+		return a, given, err
+	}
+	keepRelabel(&a, r.prev)
 	if err := busyPorts(a, ports); err != nil {
 		if !f.DryRun {
 			return a, given, fmt.Errorf("not installing: %w", err)
@@ -267,11 +288,13 @@ func (r *installRun) decide(f installFlags) (deploy.Answers, deploy.Secrets, err
 	if r.prev.Found() && r.prev.VoicePort() == 0 {
 		r.note(fmt.Sprintf("Jam voice gets a port of its own: UDP and TCP %d, beside the dashboard's", a.VoicePort))
 	}
-	if os.Getuid() == 0 && a.PUID != 0 {
+	if os.Getuid() == 0 && a.PUID != 0 && !a.RunAs {
 		r.note(fmt.Sprintf("running as root: the containers run as %d:%d, who owns %s", a.PUID, a.PGID, a.MusicDir))
 	} else if n := musicDirNote(a.MusicDir); n != "" {
 		r.warn(n)
 	}
+	a.MemLimit, a.MemLimitOwn = deploy.MemLimitFor(r.prev, r.dockerMemory)
+	a.TmpSize, a.TmpSizeOwn = deploy.TmpSizeFor(r.prev, r.dockerMemory, a.MemLimitOwn)
 	given.Extra = providerOverrides(os.Getenv)
 	noteProviderOverrides(r.out, given.Extra)
 	s := deploy.MergeSecrets(r.prev.Secrets(), given)
@@ -285,10 +308,14 @@ func (r *installRun) decide(f installFlags) (deploy.Answers, deploy.Secrets, err
 
 // apply writes the deployment, brings it up and proves it works.
 func (r *installRun) apply(ctx context.Context, a deploy.Answers, s deploy.Secrets) error {
+	if err := r.checkFolder(&a); err != nil {
+		return err
+	}
 	rendered, err := deploy.Generate(a, s, r.m)
 	if err != nil {
 		return err
 	}
+	left := before(a.InstallDir, rendered.ComposeArgs, r.prev.Found())
 	if r.prev.Found() {
 		changed := changedFiles(a.InstallDir, rendered.Files)
 		r.note(describeChanges(changed))
@@ -300,10 +327,10 @@ func (r *installRun) apply(ctx context.Context, a deploy.Answers, s deploy.Secre
 		}
 	}
 	if err := writeDeployment(a, rendered); err != nil {
-		return err
+		return r.stopped(left, err)
 	}
 	if err := deploy.WriteLock(a.InstallDir, newLock(r.prev, a, r.m)); err != nil {
-		return err
+		return r.stopped(left, err)
 	}
 
 	var show execute.Shower
@@ -312,18 +339,20 @@ func (r *installRun) apply(ctx context.Context, a deploy.Answers, s deploy.Secre
 	}
 	// Only the manifest's pins are guaranteed to be in a registry; anything else
 	// (an override, or an image kept from the previous install) may be local.
-	if err := execute.Up(a.InstallDir, rendered.ComposeArgs, preflight.DefaultRunner, show, r.note, r.image != r.pinned); err != nil {
-		return err
+	if err := execute.Up(a.InstallDir, rendered.ComposeArgs, r.run, show, r.note, r.image != r.pinned); err != nil {
+		return r.stopped(left, err)
 	}
 	if err := verifyStack(ctx, a, s, r.note); err != nil {
-		return fmt.Errorf("%w\nlogs: cd %s && docker compose %s logs songstress", err, a.InstallDir, strings.Join(rendered.ComposeArgs, " "))
+		r.reportFailed(ctx, a, left, err)
+		return errNotWorking
 	}
 
 	fmt.Fprintln(r.out)
-	fmt.Fprintln(r.out, execute.PS(a.InstallDir, rendered.ComposeArgs, preflight.DefaultRunner))
+	fmt.Fprintln(r.out, execute.PS(a.InstallDir, rendered.ComposeArgs, r.run))
 	printSummary(r.out, a, outcome{
 		rerun: r.prev.Found(), keptAdmin: r.keptAdmin, imports: r.prev.HadMusicServer(),
 		adminChosen: r.adminChosen, lan: lanAddress(), defaultDir: a.InstallDir == defaultInstallDir(),
+		dockerMemory: r.dockerMemory,
 	})
 	return nil
 }
@@ -359,6 +388,8 @@ type outcome struct {
 	// defaultDir: the install is in the default directory, so a bare
 	// `songstress install` finds it again.
 	defaultDir bool
+	// dockerMemory is the memory Docker has, in bytes (0 = it didn't say).
+	dockerMemory int64
 }
 
 func printSummary(out io.Writer, a deploy.Answers, o outcome) {
@@ -399,6 +430,9 @@ func printSummary(out io.Writer, a deploy.Answers, o outcome) {
 	}
 	dim(voiceLine(a))
 	dim("  your library: " + a.MusicDir + " — the first scan starts by itself")
+	if line := runAsLine(a); line != "" {
+		dim(line)
+	}
 	if o.imports {
 		dim("  importing from your previous music server: Activity in the app shows it running, then its report")
 	}
@@ -407,6 +441,9 @@ func printSummary(out io.Writer, a deploy.Answers, o outcome) {
 		again += " --install-dir " + a.InstallDir
 	}
 	dim("  files + songstress.lock.json in " + a.InstallDir + " — re-run `" + again + "` to change anything")
+	for _, line := range memoryLines(a, o.dockerMemory, env, again) {
+		dim(line)
+	}
 	dim("  to update Songstress later, run the installer again (it fetches the newest CLI, then this setup):")
 	dim("            curl -fsSL " + installURL + " | sh")
 	// Access networking is the operator's own; point them at the one setting

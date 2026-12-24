@@ -137,6 +137,21 @@ func TestInheritAnswersFromTheLock(t *testing.T) {
 	}
 }
 
+// The wizard's "Share diagnostics?" starts at what --telemetry says: the flag
+// given, else the previous install's answer (inheritAnswers put it in the
+// flags), else on.
+func TestTheWizardStartsAtTheTelemetryFlag(t *testing.T) {
+	for _, tc := range []struct {
+		flag, lock, hasLock, want bool
+	}{{false, false, false, false}, {true, false, false, true}, {false, true, true, false}, {true, false, true, true}} {
+		prev := deploy.Existing{HasLock: tc.hasLock}
+		prev.Lock.Answers.Telemetry = tc.lock
+		if got := wizardDefaults(installFlags{Telemetry: tc.flag}, prev).Telemetry; got != tc.want {
+			t.Errorf("flag %v, lock %v (has %v): starts at %v", tc.flag, tc.lock, tc.hasLock, got)
+		}
+	}
+}
+
 // A re-run's own stack holds the ports its containers publish; only someone
 // else's hold counts as "in use" — and a port the install merely names in its
 // .env, with its stack down or edited since, is probed like any other.
@@ -475,8 +490,25 @@ func TestMusicDirNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(ro, 0o755) })
-	if n := musicDirNote(ro); !strings.Contains(n, "isn't writable") {
+	n := musicDirNote(ro)
+	if !strings.Contains(n, "isn't writable") {
 		t.Fatalf("a read-only library should be noted: %q", n)
+	}
+	// What Songstress can read is the folder check's to say, from a read
+	// inside the image, never this host-side look's.
+	for _, never := range []string{"can play", "can read", "Songstress can"} {
+		if strings.Contains(n, never) {
+			t.Errorf("the note says %q: %q", never, n)
+		}
+	}
+	// A folder this user can't even open: the folder check speaks to it.
+	closed := t.TempDir()
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o755) })
+	if n := musicDirNote(closed); n != "" {
+		t.Errorf("a folder no one may open got a writing note: %q", n)
 	}
 }
 
@@ -668,16 +700,6 @@ func TestWriteDeploymentPreparesTheDatastore(t *testing.T) {
 	}
 	if b, err := os.ReadFile(db); err != nil || string(b) != "its library" {
 		t.Fatalf("data/navidrome/navidrome.db = %q, %v", b, err)
-	}
-}
-
-func TestEnsureDirRefusesSomeoneElsesDirectory(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can chown anything")
-	}
-	err := ensureDir(t.TempDir(), "data", os.Getuid()+1, os.Getgid())
-	if err == nil || !strings.Contains(err.Error(), "sudo chown") {
-		t.Fatalf("expected an ownership error with the fix, got %v", err)
 	}
 }
 

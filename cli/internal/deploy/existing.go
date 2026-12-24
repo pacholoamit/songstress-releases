@@ -47,6 +47,22 @@ func LoadExisting(dir string) (Existing, error) {
 // Found reports whether dir already holds an install.
 func (e Existing) Found() bool { return e.HasLock || e.Env != nil }
 
+// OwnRunUser is a PUID and PGID the person wrote in .env themselves: ones that
+// differ from those the lock says the installer wrote. Without a lock there is
+// nothing to tell them apart by (ok false).
+func (e Existing) OwnRunUser() (uid, gid int, ok bool) {
+	if !e.HasLock {
+		return 0, 0, false
+	}
+	uid, errU := strconv.Atoi(strings.TrimSpace(e.Env["PUID"]))
+	gid, errG := strconv.Atoi(strings.TrimSpace(e.Env["PGID"]))
+	if errU != nil || errG != nil || uid < 0 || gid < 0 {
+		return 0, 0, false
+	}
+	l := e.Lock.Answers
+	return uid, gid, uid != l.PUID || gid != l.PGID
+}
+
 // Secrets returns the secrets the earlier install generated or was given, and
 // the settings the operator added to its .env by hand.
 func (e Existing) Secrets() Secrets {

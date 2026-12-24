@@ -205,16 +205,8 @@ func collectAnswers(f installFlags, prev deploy.Existing, prompt bool, ports hos
 		s.WGPrivateKey = f.WGPrivateKey
 		s.AdminPassword = f.AdminPassword // set ⇒ "choose"; empty ⇒ generated (or kept)
 	} else {
-		defaults := deploy.Answers{
-			InstallDir: f.InstallDir, MusicDir: f.MusicDir, Port: f.Port, VoicePort: f.VoicePort, TZ: f.TZ,
-			PUID: os.Getuid(), PGID: os.Getgid(), Telemetry: true, AdminEmail: f.AdminEmail,
-			SkipAdminSeed: f.SkipAdminSeed, PublicURL: f.PublicURL, Keep: prev.Keep(),
-		}
-		if prev.HasLock {
-			defaults = withPrevious(defaults, prev.Lock.Answers)
-		}
 		opts := wizard.Options{Rerun: prev.Found(), PortInUse: ports.dashboard, VoicePortInUse: ports.voice}
-		if a, s, err = wizard.Run(defaults, opts); err != nil {
+		if a, s, err = wizard.Run(wizardDefaults(f, prev), opts); err != nil {
 			return a, s, err
 		}
 	}
@@ -290,10 +282,25 @@ func noteProviderOverrides(out io.Writer, keys map[string]string) {
 	fmt.Fprintln(out, ui.Styles.Dim.Render("• provider key overrides from your environment: "+strings.Join(names, ", ")))
 }
 
+// wizardDefaults are the answers the wizard starts at: the flags (which
+// inheritAnswers filled from the lock where none was given), then the rest of
+// the lock.
+func wizardDefaults(f installFlags, prev deploy.Existing) deploy.Answers {
+	d := deploy.Answers{
+		InstallDir: f.InstallDir, MusicDir: f.MusicDir, Port: f.Port, VoicePort: f.VoicePort, TZ: f.TZ,
+		PUID: os.Getuid(), PGID: os.Getgid(), Telemetry: f.Telemetry, AdminEmail: f.AdminEmail,
+		SkipAdminSeed: f.SkipAdminSeed, PublicURL: f.PublicURL, Keep: prev.Keep(),
+	}
+	if prev.HasLock {
+		d = withPrevious(d, prev.Lock.Answers)
+	}
+	return d
+}
+
 // withPrevious fills wizard defaults from the lock.
 func withPrevious(d, prev deploy.Answers) deploy.Answers {
 	d.MusicDir = firstNonEmpty(d.MusicDir, prev.MusicDir)
-	d.VPN, d.Telemetry = prev.VPN, prev.Telemetry
+	d.VPN = prev.VPN
 	d.SMTPHost, d.SMTPPort, d.SMTPUsername = prev.SMTPHost, prev.SMTPPort, prev.SMTPUsername
 	d.SMTPFrom, d.SMTPTo, d.SMTPStartTLS = prev.SMTPFrom, prev.SMTPTo, prev.SMTPStartTLS
 	return d
@@ -351,13 +358,24 @@ func fileOwner(uid, gid int, musicDir string) (int, int) {
 }
 
 // musicDirNote warns when this user can't write to the music library: the
-// containers run as this user, and downloads and upgrades write there.
+// containers run as this user, and downloads and upgrades write there. It
+// says nothing of reading, which only the folder check, reading as Songstress
+// will, can say; and nothing at all of a folder this user can't open either,
+// which the folder check speaks to.
 func musicDirNote(dir string) string {
 	if dir == "" || syscall.Access(dir, 2 /* W_OK */) == nil {
 		return ""
 	}
-	return fmt.Sprintf("%s isn't writable by uid %d: Songstress can play it, but downloads and upgrades into it will fail until it is",
-		dir, os.Getuid())
+	f, err := os.Open(dir)
+	if err != nil {
+		return ""
+	}
+	_, err = f.Readdirnames(1)
+	f.Close()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return ""
+	}
+	return fmt.Sprintf("%s isn't writable by uid %d: downloads and upgrades into it will fail until it is", dir, os.Getuid())
 }
 
 // overlays are the generated compose files a component adds; one left from an
@@ -504,7 +522,7 @@ func ensureDir(root, rel string, uid, gid int) error {
 	if err := os.Lchown(dir, uid, gid); err == nil || !errors.Is(err, fs.ErrPermission) {
 		return err
 	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok && (int(st.Uid) != uid || int(st.Gid) != gid) {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && !dataDirUsable(int(st.Uid), int(st.Gid), uid, gid, os.Getuid()) {
 		return fmt.Errorf("%s is owned by %d:%d but the containers run as %d:%d — fix with: sudo chown %d:%d %s",
 			dir, st.Uid, st.Gid, uid, gid, uid, gid, dir)
 	}

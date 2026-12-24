@@ -214,6 +214,16 @@ On TrueNAS SCALE, run it as root and keep the install on a pool dataset (for
 example `--install-dir /mnt/tank/apps/songstress`): TrueNAS doesn't keep the
 boot drive's files across system updates.
 
+**Memory.** The installer gives Songstress a memory ceiling of about three
+quarters of the memory Docker has, at most `4g` (`SONGSTRESS_MEM_LIMIT` in the
+install's `.env`). On Docker Desktop, Docker has what its Settings ▸ Resources
+give it, not all of the computer's memory. So at the ceiling the system stops a
+process inside Songstress, which starts again, rather than whatever is largest
+on the machine. Its `/tmp` is memory too, counted inside that ceiling, so it
+gets the smaller of `1536m` and half the ceiling (`SONGSTRESS_TMP_SIZE`). With
+less than 2 GB, a large first import may not finish: the installer says so
+before it starts anything, and goes on.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/pacholoamit/songstress-releases/main/install.sh | sh
 ```
@@ -225,13 +235,21 @@ That's it. The line installs the `songstress` CLI (into `~/.local/bin`, or
    music is;
 2. checks Docker and your ports, and asks what you want: VPN egress for
    downloads, your admin email;
-3. generates compose files pinned to tested image versions, with generated
+3. pulls the image, and with it checks that Songstress can read your music
+   folder ([the folder check](#the-folder-check));
+4. generates compose files pinned to tested image versions, with generated
    secrets kept in a `.env` only you can read;
-4. pulls the image and brings Songstress up: one container that is the music
+5. brings Songstress up: one container that is the music
    server (it scans, streams and transcodes your library), its datastore, the
    dashboard and the acquisition worker. It reports success only when the
    server answers, its worker has reported in, and it serves your library
    itself, not merely when a container started.
+
+If that last check fails, the installer says what is running, whether the web
+app answers, and the one next step. For a music folder Songstress can't read,
+the next step is Songstress's own: what to fix, then either Check again in
+Songstress or running the installer again, whichever Songstress says the fix
+needs. It also says how to stop the install, or undo it.
 
 The last screen lists the address to open (on this machine and from your other
 devices) and your admin email. The generated password is
@@ -253,6 +271,12 @@ songstress install --yes --music-dir /srv/music
 `songstress install --help` lists every flag. A taken port is caught before
 anything is written: pick another with `--port` (the dashboard's) or
 `--voice-port` ([Jam voice](#jam-voice)'s).
+
+**Who Songstress runs as.** The container runs as you (your user and group
+ids), or, when you install as root, as the owner of your music folder.
+`--puid` and `--pgid` choose other ids, for example those of the user who owns
+a network share. A re-run keeps them, and also keeps a `PUID` or `PGID` you
+change in `.env` yourself.
 
 **Re-running is safe.** Run `songstress install` again to change an answer:
 your data, the admin sign-in and every generated password are kept, the
@@ -285,6 +309,32 @@ workflow](.github/workflows/cli.yml) with `CGO_ENABLED=0 -trimpath` (build it
 yourself and compare), every download is sha256-verified by
 [`install.sh`](install.sh), and the generated compose files are plain YAML you
 can read before ever running `docker compose up`.
+
+### The folder check
+
+Before anything is written, the installer runs Songstress's own check of your
+music folder. It runs in a throwaway container with the folder read-only and no
+network, as the user Songstress will run as. If Songstress can't read the
+folder, or finds nothing in it to play, you see Songstress's own words: what is
+wrong, and how to fix it, with any command or line to type on a line of its
+own, to copy as it is. The installer then offers what it can do itself, each
+only if you say yes:
+
+- let every user on the machine read the folder (`chmod -R a+rX`), when you own
+  it or install as root. It never offers this for a system folder: `/`, a
+  top-level folder like `/srv`, or a home folder itself, where it would make
+  everything readable, keys and mail too. There it offers another folder;
+- run Songstress as the folder's owner (never on Docker Desktop, where every
+  file shows as owned by whoever looks), as the owner of a network share, or as
+  user 0 in rootless Docker;
+- add `:z` to the music line for SELinux, never for a system folder like
+  `/home`;
+- choose another folder.
+
+You can also fix it yourself and check again, or go on without fixing it.
+Songstress then starts anyway, and says the same in the app until it can read
+the folder. With `--yes` nothing is asked: the installer says what it found,
+and goes on. Songstress releases from before the check are not checked.
 
 ### Networking is up to you
 
@@ -360,6 +410,10 @@ MUSIC_DIR=/path/to/your/music
 # recommended
 TZ=UTC
 
+# who Songstress runs as: left out, your music folder's owner
+# PUID=1000
+# PGID=1000
+
 # accounts — invite-only (see "Accounts & invites"). Set this pair to pick your
 # operator sign-in; leave empty to create the admin in-app on first connect.
 SONGSTRESS_ADMIN_EMAIL=
@@ -391,8 +445,9 @@ services:
     container_name: songstress
     env_file: .env
     environment:
-      - PUID=1000
-      - PGID=1000
+      # your music folder's path on this machine, so Songstress names it as
+      # you know it when it can't read it
+      - SONGSTRESS_MUSIC_HOST_DIR=${MUSIC_DIR}
     ports:
       - "8090:8090"
       # Jam voice, and the same TCP port for networks that block UDP: the
@@ -403,7 +458,11 @@ services:
       - ./data:/pb/pb_data
       - ${MUSIC_DIR}:/music
     tmpfs:
-      - /tmp:mode=1777
+      - /tmp:mode=1777,size=${SONGSTRESS_TMP_SIZE:-1536m}
+    # the most memory Songstress may use (its /tmp counts too): at most about
+    # three quarters of the memory Docker has
+    # 4g needs 5.3 GB for Docker (Docker Desktop's memory limit); with less, set SONGSTRESS_MEM_LIMIT in .env
+    mem_limit: ${SONGSTRESS_MEM_LIMIT:-4g}
     restart: unless-stopped
 ```
 
@@ -506,6 +565,7 @@ when it starts for the first time; from then on you change them in the app.
 | `TRANSCODE_LIVE_STREAM` / `TRANSCODE_LIVE_MAX` | `1` / `8` | A transcoded stream not cached yet plays while the server encodes it, up to `TRANSCODE_LIVE_MAX` at a time. `0` waits for the whole encode instead. |
 | `TRANSCODE_EXACT` | `0` | `1` sends the iPhone its MP3 at an exact length as it encodes, instead of after the whole encode. |
 | `ARTWORK_CACHE_MB` | `2048` | How much disk resized covers may take, in MB; the oldest go first past it. |
+| `GOMEMLIMIT` | half the memory ceiling | How much memory the music server keeps before it frees what it no longer needs. Unset, Songstress sets it: half of `SONGSTRESS_MEM_LIMIT`, or of the machine's memory when that is less. |
 | `UPDATE_CHECK` | `on` | Settings tells the server's admins when a newer release is out: the server reads this repository's public list of releases at start and every six hours, and sends nothing about you or your music. `off` stops it. |
 | `VOICE_PORT` | `8093` | [Jam voice](#jam-voice)'s port, UDP and the same TCP port, published on the same number inside and out. With the installer, use `--voice-port`. Keep it off `8090` and `8092`, which the container uses itself. |
 | `VOICE_STUN` | `stun.cloudflare.com:3478` | The public STUN server Jam voice asks where its port appears from the internet, for people who use your public link: `host[:port]`, up to three, comma-separated, tried in order. It is only asked that; voices still go only through your server. `off` never asks, and people outside your network then need the port forwarded. |
@@ -517,6 +577,7 @@ when it starts for the first time; from then on you change them in the app.
 | `WORKERS` | `5` | How many tracks are upgraded at once (*first boot*). |
 | `DURATION_TOLERANCE_S` | `3` | The most a replacement's length may differ from the original, in seconds (*first boot*). |
 | `SERVICE_ORDER` / `SPOTIFLAC_SOURCES` | the built-in ladder | Where the stores (`spotiflac`) sit among Soulseek and YouTube Music, e.g. `spotiflac,soulseek,ytmusic`; and which stores start on, in order, e.g. `qobuz,tidal` (*first boot*). |
+| `UPGRADE_IMPORTED` | `true` | Songs already in your music folder below the quality target are upgraded, and the file you had is always kept (*first boot*; Settings › Acquisition turns it off later). `false` leaves them as they are from the first start. |
 | `DISCOGRAPHY_OUTPUT_TEMPLATE` / `FILENAME_TEMPLATE` | `{album_artist}/{album}` / `{track_prefix}{title}` | Folder and file name for new downloads (*first boot*). |
 | `RETRY_TRANSIENT_HOURS` / `RETRY_NOMATCH_DAYS` | `6` / `30` | How long a track waits before it is retried after a temporary failure / after no store had it (*first boot*). |
 | `ROTATE_AFTER_FAILS` / `MAX_ROTATIONS` | `6` / `50` | VPN exit-IP rotation — see [Exit-IP rotation](#exit-ip-rotation) (*first boot*). |
@@ -527,8 +588,12 @@ when it starts for the first time; from then on you change them in the app.
 | `SONGSTRESS_MEM_LIMIT` / `SONGSTRESS_TMP_SIZE` / `SONGSTRESS_CPUS` | `4g` / `1536m` / `0` | Songstress's memory ceiling, the size of its `/tmp` (memory, counted inside that ceiling), and a CPU cap (`0` = none, and never more CPUs than the host has). On a busy server raise the first two together. Applied by the installer's compose. |
 | `GLUETUN_MEM_LIMIT` / `GLUETUN_CPUS` | `256m` / `0` | The same for the VPN container. |
 
-To raise a ceiling, add the variable to `.env`, then re-run `songstress install`
-(or `docker compose up -d`). For example, a busy server might use
+To raise a ceiling, set the variable in `.env`, then re-run `songstress install`
+(or `docker compose up -d`): a re-run keeps a `SONGSTRESS_MEM_LIMIT` or
+`SONGSTRESS_TMP_SIZE` you set. The installer writes both itself: the ceiling is
+about three quarters of the memory Docker has, at most `4g`, and `/tmp` is half
+of it, at most `1536m`. It works them out again at each re-run until you set
+your own; delete a line to hand it back. For example, a busy server might use
 `SONGSTRESS_MEM_LIMIT=6g` and `SONGSTRESS_TMP_SIZE=2g`. Keep `/tmp` well
 inside the memory cap, because it is memory too.
 

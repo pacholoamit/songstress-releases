@@ -49,6 +49,25 @@ type Answers struct {
 	// container reads it, read-only, for its first start's import. Found on
 	// disk at every run, never persisted.
 	ImportData bool `json:"-"`
+	// MemLimit is the SONGSTRESS_MEM_LIMIT written to .env ("" writes none):
+	// the one that fits the memory Docker has (MemCeiling), or the person's own
+	// (MemLimitOwn). The lock keeps it, so a re-run tells a hand edit from the
+	// installer's own (Existing.OwnMemLimit).
+	MemLimit    string `json:"mem_limit,omitempty"`
+	MemLimitOwn bool   `json:"mem_limit_own,omitempty"`
+	// TmpSize is the SONGSTRESS_TMP_SIZE written to .env ("" writes none), by
+	// MemLimit's rule: the one that fits inside the installer's ceiling
+	// (TmpCeiling), or the person's own (TmpSizeOwn).
+	TmpSize    string `json:"tmp_size,omitempty"`
+	TmpSizeOwn bool   `json:"tmp_size_own,omitempty"`
+	// RunAs: PUID and PGID were chosen (--puid/--pgid, a hand edit of .env,
+	// or an answer to the folder check) rather than taken from whoever ran the
+	// installer, so a re-run keeps them, user 0 included.
+	RunAs bool `json:"run_as,omitempty"`
+	// MusicRelabel mounts the music folder with :z, so SELinux lets containers
+	// read it: chosen when the folder check found SELinux in the way. A re-run
+	// keeps it for the same folder.
+	MusicRelabel bool `json:"music_relabel,omitempty"`
 }
 
 // KeepKeys are the hand-editable, non-secret .env keys a re-run carries over.

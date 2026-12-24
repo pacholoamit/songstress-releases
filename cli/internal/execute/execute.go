@@ -58,7 +58,7 @@ func Up(dir string, composeArgs []string, run preflight.Runner, show Shower, rep
 			report(s)
 		}
 	}
-	base := append([]string{"compose", "--project-directory", dir}, absArgs(dir, composeArgs)...)
+	base := compose(dir, composeArgs)
 
 	say("Pulling images (a first install downloads a few GB)…")
 	pull := append(base, "pull")
@@ -79,9 +79,24 @@ func Up(dir string, composeArgs []string, run preflight.Runner, show Shower, rep
 	return nil
 }
 
+// compose is `docker compose`'s arguments for the install in dir.
+func compose(dir string, composeArgs []string) []string {
+	return append([]string{"compose", "--project-directory", dir}, absArgs(dir, composeArgs)...)
+}
+
 // PS returns `docker compose ps` output for the success report.
 func PS(dir string, composeArgs []string, run preflight.Runner) string {
-	args := append([]string{"compose", "--project-directory", dir}, absArgs(dir, composeArgs)...)
-	out, _ := run("docker", append(args, "ps", "--format", "table {{.Name}}\t{{.Status}}")...)
+	out, _ := run("docker", append(compose(dir, composeArgs), "ps", "--format", "table {{.Name}}\t{{.Status}}")...)
 	return out
+}
+
+// Health is the songstress container's health as Docker's healthcheck last
+// saw it ("healthy", "unhealthy", "starting"), or "" when it has none or
+// Docker can't say. Healthy means the server answers inside the container.
+func Health(dir string, composeArgs []string, run preflight.Runner) string {
+	out, err := run("docker", append(compose(dir, composeArgs), "ps", "--format", "{{.Health}}", "songstress")...)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
 }
