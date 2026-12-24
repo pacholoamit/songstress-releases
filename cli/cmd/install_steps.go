@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -65,12 +64,6 @@ func inheritAnswers(f *installFlags, prev deploy.Answers, changed func(string) b
 			f.TZ = prev.TZ
 		}
 	})
-	keep("components", func() {
-		f.Components = ""
-		if prev.VPN {
-			f.Components = "vpn"
-		}
-	})
 	keep("admin-email", func() {
 		if prev.AdminEmail != "" {
 			f.AdminEmail = prev.AdminEmail
@@ -105,8 +98,9 @@ type hostPorts struct {
 	dashboard, voice func(int) bool
 }
 
-// installContainers are the containers the generated compose names: a
-// re-run's own stack, whose published ports are its to keep.
+// installContainers are the containers the generated compose names, and the
+// gluetun of an install's own VPN (deploy.Answers.OwnVPN): a re-run's own
+// stack, whose published ports are its to keep.
 var installContainers = []string{"songstress", "songstress-gluetun"}
 
 // installPorts are the host ports the install's running containers publish,
@@ -161,7 +155,7 @@ func busyPorts(a deploy.Answers, ports hostPorts) error {
 	if ports.voice(a.VoicePort) {
 		// The port offered must suit voice too: not the dashboard's, nor one
 		// the container uses itself.
-		unusable := func(p int) bool { return ports.voice(p) || deploy.VoicePortProblem(p, a.Port, a.VPN) != nil }
+		unusable := func(p int) bool { return ports.voice(p) || deploy.VoicePortProblem(p, a.Port, a.OwnVPN) != nil }
 		return fmt.Errorf("Jam voice's port %d is already in use on this host (TCP or UDP) — %s",
 			a.VoicePort, another("--voice-port", a.VoicePort, unusable))
 	}
@@ -199,22 +193,14 @@ func collectAnswers(f installFlags, prev deploy.Existing, prompt bool, ports hos
 			return a, s, errors.New("there's no terminal here for the setup wizard — run `songstress install` in a terminal, " +
 				"or pass --yes with --music-dir (`songstress install --help` lists every flag)")
 		}
+		f.ownVPN = prev.OwnVPN
 		if a, err = answersFromFlags(f); err != nil {
 			return a, s, err
 		}
-		s.WGPrivateKey = f.WGPrivateKey
 		s.AdminPassword = f.AdminPassword // set ⇒ "choose"; empty ⇒ generated (or kept)
 	} else {
-		defaults := deploy.Answers{
-			InstallDir: f.InstallDir, MusicDir: f.MusicDir, Port: f.Port, VoicePort: f.VoicePort, TZ: f.TZ,
-			PUID: os.Getuid(), PGID: os.Getgid(), Telemetry: true, AdminEmail: f.AdminEmail,
-			SkipAdminSeed: f.SkipAdminSeed, PublicURL: f.PublicURL, Keep: prev.Keep(),
-		}
-		if prev.HasLock {
-			defaults = withPrevious(defaults, prev.Lock.Answers)
-		}
 		opts := wizard.Options{Rerun: prev.Found(), PortInUse: ports.dashboard, VoicePortInUse: ports.voice}
-		if a, s, err = wizard.Run(defaults, opts); err != nil {
+		if a, s, err = wizard.Run(wizardDefaults(f, prev), opts); err != nil {
 			return a, s, err
 		}
 	}
@@ -223,7 +209,46 @@ func collectAnswers(f installFlags, prev deploy.Existing, prompt bool, ports hos
 	}
 	carryOver(&a, prev, !prompt)
 	a.ImportData = importData(a.InstallDir)
+	a.OwnVPN = prev.OwnVPN
 	return a, s, nil
+}
+
+// componentsProblem refuses --components, which is retired: the VPN, the only
+// component there was, is no longer something Songstress sets up.
+func componentsProblem(list string) error {
+	for _, c := range strings.Split(list, ",") {
+		switch c = strings.TrimSpace(c); c {
+		case "":
+		case "vpn":
+			return errors.New("--components vpn: Songstress no longer sets up a VPN")
+		default:
+			return fmt.Errorf("unknown component %q: there are no optional components", c)
+		}
+	}
+	return nil
+}
+
+// vpnNote tells an install an earlier CLI set up with a VPN what became of
+// it — once, on the first run of a CLI that no longer manages one — and on
+// later runs that its own compose.vpn.yaml is still in use ("" for any other
+// install). loud: the first word, which the run shows as a warning.
+func vpnNote(dir string, prev deploy.Existing) (note string, loud bool) {
+	file := filepath.Join(dir, deploy.VPNOverlay)
+	switch {
+	case prev.Lock.Answers.ManagedVPN && prev.OwnVPN:
+		return "Songstress no longer manages a VPN: no exit rotation, and no VPN settings in the app. " +
+			"Your " + deploy.VPNOverlay + " is yours now: the installer leaves it as it is, Songstress keeps running " +
+			"inside its gluetun container, and that container keeps running as yours. To take it out, delete " + file +
+			" and run this again: the gluetun container and its settings in .env go, and Songstress downloads over your " +
+			"own connection (the gluetun folder stays until you delete it)", true
+	case prev.Lock.Answers.ManagedVPN:
+		return "Songstress no longer sets up a VPN, and this install's " + deploy.VPNOverlay + " is gone: Songstress " +
+			"now downloads over your own connection, and the gluetun container leaves the stack", true
+	case prev.OwnVPN:
+		return "keeping your " + deploy.VPNOverlay + " as it is: Songstress runs inside its gluetun container " +
+			"(delete " + file + " and run this again to take it out)", false
+	}
+	return "", false
 }
 
 // sideCarNote tells an install that ran the Discovery side-car (AudioMuse-AI)
@@ -245,16 +270,6 @@ func sideCarNote(dir string, prev deploy.Existing) string {
 func importData(dir string) bool {
 	info, err := os.Stat(filepath.Join(dir, "data", "navidrome", "navidrome.db"))
 	return err == nil && info.Mode().IsRegular()
-}
-
-// mergeKeep is base with every value in over laid on it.
-func mergeKeep(base, over map[string]string) map[string]string {
-	out := maps.Clone(base)
-	if out == nil {
-		out = map[string]string{}
-	}
-	maps.Copy(out, over)
-	return out
 }
 
 // providerOverrides are the acquisition-provider keys set in the installer's
@@ -290,19 +305,33 @@ func noteProviderOverrides(out io.Writer, keys map[string]string) {
 	fmt.Fprintln(out, ui.Styles.Dim.Render("• provider key overrides from your environment: "+strings.Join(names, ", ")))
 }
 
+// wizardDefaults are the answers the wizard starts at: the flags (which
+// inheritAnswers filled from the lock where none was given), then the rest of
+// the lock.
+func wizardDefaults(f installFlags, prev deploy.Existing) deploy.Answers {
+	d := deploy.Answers{
+		InstallDir: f.InstallDir, MusicDir: f.MusicDir, Port: f.Port, VoicePort: f.VoicePort, TZ: f.TZ,
+		PUID: os.Getuid(), PGID: os.Getgid(), Telemetry: f.Telemetry, AdminEmail: f.AdminEmail,
+		SkipAdminSeed: f.SkipAdminSeed, PublicURL: f.PublicURL, OwnVPN: prev.OwnVPN,
+	}
+	if prev.HasLock {
+		d = withPrevious(d, prev.Lock.Answers)
+	}
+	return d
+}
+
 // withPrevious fills wizard defaults from the lock.
 func withPrevious(d, prev deploy.Answers) deploy.Answers {
 	d.MusicDir = firstNonEmpty(d.MusicDir, prev.MusicDir)
-	d.VPN, d.Telemetry = prev.VPN, prev.Telemetry
 	d.SMTPHost, d.SMTPPort, d.SMTPUsername = prev.SMTPHost, prev.SMTPPort, prev.SMTPUsername
 	d.SMTPFrom, d.SMTPTo, d.SMTPStartTLS = prev.SMTPFrom, prev.SMTPTo, prev.SMTPStartTLS
 	return d
 }
 
 // carryOver applies what a re-run keeps no matter how the answers were
-// collected: the file owner, the admin mode, hand-edited .env values (under
-// whatever this run chose), and — with --yes, which has no SMTP flags — the
-// SMTP settings.
+// collected: the file owner, the admin mode, the public URL, and — with
+// --yes, which has no SMTP flags — the SMTP settings. Hand-edited .env values
+// travel with the secrets (deploy.Existing.Secrets).
 func carryOver(a *deploy.Answers, prev deploy.Existing, scripted bool) {
 	if !prev.Found() {
 		return
@@ -321,7 +350,6 @@ func carryOver(a *deploy.Answers, prev deploy.Existing, scripted bool) {
 		a.SMTPFrom, a.SMTPTo, a.SMTPStartTLS = p.SMTPFrom, p.SMTPTo, p.SMTPStartTLS
 	}
 	a.PublicURL = firstNonEmpty(a.PublicURL, prev.Env["SONGSTRESS_PUBLIC_URL"])
-	a.Keep = mergeKeep(prev.Keep(), a.Keep)
 }
 
 func firstNonEmpty(values ...string) string {
@@ -351,19 +379,32 @@ func fileOwner(uid, gid int, musicDir string) (int, int) {
 }
 
 // musicDirNote warns when this user can't write to the music library: the
-// containers run as this user, and downloads and upgrades write there.
+// containers run as this user, and downloads and upgrades write there. It
+// says nothing of reading, which only the folder check, reading as Songstress
+// will, can say; and nothing at all of a folder this user can't open either,
+// which the folder check speaks to.
 func musicDirNote(dir string) string {
 	if dir == "" || syscall.Access(dir, 2 /* W_OK */) == nil {
 		return ""
 	}
-	return fmt.Sprintf("%s isn't writable by uid %d: Songstress can play it, but downloads and upgrades into it will fail until it is",
-		dir, os.Getuid())
+	f, err := os.Open(dir)
+	if err != nil {
+		return ""
+	}
+	_, err = f.Readdirnames(1)
+	f.Close()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return ""
+	}
+	return fmt.Sprintf("%s isn't writable by uid %d: downloads and upgrades into it will fail until it is", dir, os.Getuid())
 }
 
 // overlays are the generated compose files a component adds; one left from an
 // earlier run whose component is now off, or that this release no longer
-// makes (the Discovery side-car's), is removed with it.
-var overlays = []string{"compose.discovery.yaml", "compose.vpn.yaml"}
+// makes (the Discovery side-car's), is removed with it. compose.vpn.yaml is
+// not one of them: an earlier CLI made it, but it is the operator's own now
+// (deploy.Answers.OwnVPN), never rewritten or removed.
+var overlays = []string{"compose.discovery.yaml"}
 
 const generatedHeader = "# Generated by `songstress install`"
 
@@ -405,7 +446,9 @@ func keepPrevious(dir string) error {
 	if err := os.Chmod(target, 0o700); err != nil {
 		return err
 	}
-	for _, name := range append([]string{"compose.yaml", ".env", deploy.LockName}, overlays...) {
+	// The install's own VPN goes with them: the compose.yaml kept beside it
+	// runs inside its gluetun, so rolling back needs the pair.
+	for _, name := range append([]string{"compose.yaml", ".env", deploy.LockName, deploy.VPNOverlay}, overlays...) {
 		b, err := os.ReadFile(filepath.Join(dir, name))
 		if errors.Is(err, fs.ErrNotExist) {
 			if err := os.Remove(filepath.Join(target, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -504,7 +547,7 @@ func ensureDir(root, rel string, uid, gid int) error {
 	if err := os.Lchown(dir, uid, gid); err == nil || !errors.Is(err, fs.ErrPermission) {
 		return err
 	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok && (int(st.Uid) != uid || int(st.Gid) != gid) {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && !dataDirUsable(int(st.Uid), int(st.Gid), uid, gid, os.Getuid()) {
 		return fmt.Errorf("%s is owned by %d:%d but the containers run as %d:%d — fix with: sudo chown %d:%d %s",
 			dir, st.Uid, st.Gid, uid, gid, uid, gid, dir)
 	}

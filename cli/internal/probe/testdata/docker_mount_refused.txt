@@ -1,0 +1,3 @@
+docker: Error response from daemon: error while creating mount source path '/host_mnt/Volumes/Music/m000': mkdir /host_mnt/Volumes/Music/m000: permission denied
+
+Run 'docker run --help' for more information

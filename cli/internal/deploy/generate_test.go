@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -15,12 +16,12 @@ var update = flag.Bool("update", false, "rewrite golden files")
 
 func baseAnswers() Answers {
 	return Answers{InstallDir: "/opt/songstress", MusicDir: "/srv/music", Port: 8090,
-		TZ: "UTC", PUID: 1000, PGID: 1000, Telemetry: true, AdminEmail: "a@b.c"}
+		TZ: "UTC", PUID: 1000, PGID: 1000, Telemetry: true, AdminEmail: "a@b.c", MemLimit: "4g", TmpSize: "1536m"}
 }
 
 // Sentinel values that cannot collide with variable names in templates.
 func fixedSecrets() Secrets {
-	return Secrets{AdminPassword: "sct.admin.7f3k", WGPrivateKey: "sct.wg.7f3k", SMTPPassword: "sct.smtp.7f3k"}
+	return Secrets{AdminPassword: "sct.admin.7f3k", SMTPPassword: "sct.smtp.7f3k"}
 }
 
 // smtpAnswers sets the non-secret SMTP fields (the password rides in Secrets).
@@ -33,7 +34,7 @@ func smtpAnswers(a *Answers) {
 	a.SMTPStartTLS = true
 }
 
-var sentinelSecrets = []string{"sct.admin.7f3k", "sct.wg.7f3k", "sct.smtp.7f3k"}
+var sentinelSecrets = []string{"sct.admin.7f3k", "sct.smtp.7f3k"}
 
 // fixedPin keeps the golden files still while the manifest's pin moves.
 const fixedPin = "ghcr.io/pacholoamit/songstress:v1.0.0"
@@ -47,12 +48,12 @@ func matrix() map[string]matrixCase {
 	return map[string]matrixCase{
 		"minimal":   {mut: func(a *Answers) {}},
 		"import":    {mut: func(a *Answers) { a.ImportData = true }},
-		"vpn":       {mut: func(a *Answers) { a.VPN = true }},
+		"own_vpn":   {mut: func(a *Answers) { a.OwnVPN = true }},
 		"skip":      {mut: func(a *Answers) { a.SkipAdminSeed = true }},
 		"smtp":      {mut: smtpAnswers},
 		"skip_smtp": {mut: func(a *Answers) { a.SkipAdminSeed = true; smtpAnswers(a) }},
 		"everything": {mut: func(a *Answers) {
-			a.VPN = true
+			a.OwnVPN = true
 			a.ImportData = true
 			smtpAnswers(a)
 		}},
@@ -117,9 +118,9 @@ func TestGenerateMatrixGolden(t *testing.T) {
 
 func TestGenerateInvariants(t *testing.T) {
 	m, _ := LoadManifest()
-	for _, vpn := range []bool{false, true} {
+	for _, ownVPN := range []bool{false, true} {
 		a := baseAnswers()
-		a.VPN = vpn
+		a.OwnVPN = ownVPN
 		smtpAnswers(&a) // exercise the SMTP block so its password sentinel is guarded too
 		r, err := Generate(a, fixedSecrets(), m)
 		if err != nil {
@@ -127,7 +128,7 @@ func TestGenerateInvariants(t *testing.T) {
 		}
 		env := string(r.Files[".env"])
 		for _, secret := range sentinelSecrets {
-			if !strings.Contains(env, secret) && (vpn || secret != "sct.wg.7f3k") {
+			if !strings.Contains(env, secret) {
 				t.Fatalf(".env missing secret %s", secret)
 			}
 		}
@@ -144,9 +145,12 @@ func TestGenerateInvariants(t *testing.T) {
 				t.Fatalf("%s contains an unpinned :latest image", f)
 			}
 		}
-		if vpn && (strings.Contains(string(r.Files["compose.yaml"]), "${SONGSTRESS_PORT}:8090") ||
+		if ownVPN && (strings.Contains(string(r.Files["compose.yaml"]), "${SONGSTRESS_PORT}:8090") ||
 			strings.Contains(string(r.Files["compose.yaml"]), "${VOICE_PORT:-8093}:")) {
-			t.Fatal("with VPN on, songstress shares gluetun's netns — its ports must be published there, not on the base service")
+			t.Fatal("inside an install's own VPN, songstress shares gluetun's netns — its ports are published there, not on the base service")
+		}
+		if _, ok := r.Files[VPNOverlay]; ok {
+			t.Fatal("Songstress no longer sets up a VPN: the installer never writes " + VPNOverlay)
 		}
 	}
 }
@@ -251,7 +255,8 @@ func TestProviderKeysAreForwardedKeptAndNeverShown(t *testing.T) {
 // TestPortIsAlwaysPublished pins the bring-your-own-networking contract: the CLI
 // terminates no TLS and joins no tailnet, so the dashboard port must always
 // reach the host for the operator's own proxy/tunnel to front — on the base
-// service normally, and on gluetun when songstress shares its netns.
+// service normally, and, inside an install's own VPN, on the gluetun of the
+// compose.vpn.yaml passed along to compose.
 func TestPortIsAlwaysPublished(t *testing.T) {
 	m, _ := LoadManifest()
 	const publish = "${SONGSTRESS_PORT}:8090"
@@ -266,18 +271,18 @@ func TestPortIsAlwaysPublished(t *testing.T) {
 	}
 
 	a = baseAnswers()
-	a.VPN = true
+	a.OwnVPN = true
 	if r, err = Generate(a, fixedSecrets(), m); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(r.Files["compose.vpn.yaml"]), publish) {
-		t.Fatal("with VPN, gluetun must publish the dashboard port to the host")
+	if strings.Contains(string(r.Files["compose.yaml"]), publish) || !strings.HasSuffix(strings.Join(r.ComposeArgs, " "), "-f "+VPNOverlay) {
+		t.Fatalf("inside its own VPN, the install's gluetun publishes the port: compose args %v", r.ComposeArgs)
 	}
 }
 
 // Jam voice's port is published over UDP and TCP on the same number inside and
-// out — on the songstress service, or on gluetun behind the VPN, whose
-// firewall lets it in — and .env names it, the chosen one or the default.
+// out — on the songstress service, or by the gluetun of an install's own VPN —
+// and .env names it, the chosen one or the default.
 func TestVoicePortIsPublishedUDPAndTCP(t *testing.T) {
 	publish := []string{`- "${VOICE_PORT:-8093}:${VOICE_PORT:-8093}/udp"`, `- "${VOICE_PORT:-8093}:${VOICE_PORT:-8093}/tcp"`}
 	plain := render(t, matrix()["minimal"])
@@ -287,12 +292,11 @@ func TestVoicePortIsPublishedUDPAndTCP(t *testing.T) {
 	mustContain(t, string(plain.Files["compose.yaml"]), "- VOICE_PORT=${VOICE_PORT:-8093}\n")
 	mustContain(t, string(plain.Files[".env"]), "\nVOICE_PORT=8093\n")
 
-	vpn := render(t, matrix()["vpn"])
+	own := render(t, matrix()["own_vpn"])
 	for _, p := range publish {
-		mustContain(t, string(vpn.Files["compose.vpn.yaml"]), p)
-		mustNotContain(t, string(vpn.Files["compose.yaml"]), p)
+		mustNotContain(t, string(own.Files["compose.yaml"]), p)
 	}
-	mustContain(t, string(vpn.Files["compose.vpn.yaml"]), "- FIREWALL_INPUT_PORTS=8090,${VOICE_PORT:-8093}\n")
+	mustContain(t, string(own.Files["compose.yaml"]), "- VOICE_PORT=${VOICE_PORT:-8093}\n")
 
 	m, _ := LoadManifest()
 	a := baseAnswers()
@@ -309,7 +313,7 @@ func TestVoicePortIsPublishedUDPAndTCP(t *testing.T) {
 func TestVoicePortProblem(t *testing.T) {
 	cases := []struct {
 		port, dashboard int
-		vpn             bool
+		ownVPN          bool
 		want            string
 	}{
 		{8093, 8090, false, ""},
@@ -323,9 +327,9 @@ func TestVoicePortProblem(t *testing.T) {
 		{65536, 8090, false, "from 1 to 65535"},
 	}
 	for _, c := range cases {
-		err := VoicePortProblem(c.port, c.dashboard, c.vpn)
+		err := VoicePortProblem(c.port, c.dashboard, c.ownVPN)
 		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
-			t.Errorf("VoicePortProblem(%d, %d, %v) = %v, want %q", c.port, c.dashboard, c.vpn, err, c.want)
+			t.Errorf("VoicePortProblem(%d, %d, %v) = %v, want %q", c.port, c.dashboard, c.ownVPN, err, c.want)
 		}
 	}
 }
@@ -395,11 +399,6 @@ func mustNotContain(t *testing.T, haystack, needle string) {
 func TestGenerateValidationErrors(t *testing.T) {
 	m, _ := LoadManifest()
 	a := baseAnswers()
-	a.VPN = true
-	if _, err := Generate(a, Secrets{AdminPassword: "y"}, m); err == nil {
-		t.Fatal("expected vpn key validation error")
-	}
-	a = baseAnswers()
 	a.MusicDir = ""
 	if _, err := Generate(a, fixedSecrets(), m); err == nil {
 		t.Fatal("expected a music dir to be required")
@@ -411,18 +410,35 @@ func TestGenerateValidationErrors(t *testing.T) {
 	}
 }
 
+// ownVPNFixture is compose.vpn.yaml as the last CLI that set up a VPN wrote
+// it: what an install with its own VPN still has beside the compose.yaml this
+// CLI generates.
+const ownVPNFixture = "testdata/own-vpn/compose.vpn.yaml"
+
 // TestGoldensAreValidCompose renders each matrix case into a temp dir and
-// asks the real `docker compose config` to validate it. Skipped when the
-// docker CLI is unavailable.
+// asks the real `docker compose config` to validate it — an install's own VPN
+// with the compose.vpn.yaml an earlier CLI left it. Skipped when the docker
+// CLI is unavailable.
 func TestGoldensAreValidCompose(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker not available")
+	}
+	own, err := os.ReadFile(ownVPNFixture)
+	if err != nil {
+		t.Fatal(err)
 	}
 	for name, c := range matrix() {
 		t.Run(name, func(t *testing.T) {
 			r := render(t, c)
 			dir := t.TempDir()
+			files := map[string][]byte{}
 			for f, content := range r.Files {
+				files[f] = content
+			}
+			if slices.Contains(r.ComposeArgs, VPNOverlay) {
+				files[VPNOverlay] = own
+			}
+			for f, content := range files {
 				if err := os.WriteFile(filepath.Join(dir, f), content, 0o644); err != nil {
 					t.Fatal(err)
 				}

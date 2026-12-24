@@ -1,6 +1,7 @@
 package execute
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -29,6 +30,26 @@ func TestUpRunsPullThenUp(t *testing.T) {
 	// Discovery turned off must take its containers down with it.
 	if !strings.Contains(calls[1], "--remove-orphans") {
 		t.Fatalf("up must remove the services this run no longer generates: %s", calls[1])
+	}
+}
+
+// Health is the songstress container's health as Docker's check last saw it,
+// and "" when Docker can't say.
+func TestHealthIsWhatDockersCheckSaw(t *testing.T) {
+	var call string
+	run := func(name string, args ...string) (string, error) {
+		call = name + " " + strings.Join(args, " ")
+		return "healthy\n", nil
+	}
+	if got := Health("/tmp/x", []string{"-f", "compose.yaml"}, run); got != "healthy" {
+		t.Errorf("health %q", got)
+	}
+	if call != "docker compose --project-directory /tmp/x -f /tmp/x/compose.yaml ps --format {{.Health}} songstress" {
+		t.Errorf("ran %q", call)
+	}
+	failing := func(string, ...string) (string, error) { return "no such service", errors.New("exit status 1") }
+	if got := Health("/tmp/x", nil, failing); got != "" {
+		t.Errorf("health when Docker can't say: %q", got)
 	}
 }
 

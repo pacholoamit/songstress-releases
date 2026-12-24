@@ -18,6 +18,7 @@ type fakeServer struct {
 	asked     int    // how often /api/songstress/instance was asked
 	health    string // JSON body for /api/songstress/health; "" = a readable library
 	looked    int    // how often /api/songstress/health was asked
+	imports   string // JSON body for /api/songstress/imports/state (signed in); "" = 404, a server before it
 }
 
 func (f *fakeServer) start(t *testing.T) *httptest.Server {
@@ -47,6 +48,8 @@ func (f *fakeServer) start(t *testing.T) *httptest.Server {
 		case path == "/api/songstress/instance" && f.instance != "":
 			f.asked++
 			_, _ = w.Write([]byte(f.instance))
+		case path == "/api/songstress/imports/state" && authed && f.imports != "":
+			_, _ = w.Write([]byte(f.imports))
 		case path == "/api/songstress/health":
 			f.looked++
 			body := f.health

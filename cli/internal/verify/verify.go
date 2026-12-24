@@ -76,7 +76,12 @@ func (s Stack) Run(ctx context.Context, b Budget) error {
 		return err
 	}
 	s.say("Checking it can read your library…")
-	return s.until(ctx, b.Music, s.library)
+	err = s.until(ctx, b.Music, s.library)
+	var lib *LibraryError
+	if errors.As(err, &lib) {
+		s.readCheck(ctx, token, lib)
+	}
+	return err
 }
 
 func (s Stack) say(line string) {
@@ -224,6 +229,7 @@ func (s Stack) library(ctx context.Context) error {
 	var h struct {
 		Library *bool  `json:"library"`
 		Reason  string `json:"library_reason"`
+		Code    string `json:"library_code"`
 	}
 	if err := json.Unmarshal(raw, &h); err != nil {
 		return fmt.Errorf("/api/songstress/health: %w", err)
@@ -232,13 +238,78 @@ func (s Stack) library(ctx context.Context) error {
 	case h.Library == nil:
 		return errors.New("the server hasn't looked at the library yet")
 	case !*h.Library:
-		reason := h.Reason
-		if reason == "" {
-			reason = "it can't read the music folder"
-		}
-		return &finalError{fmt.Errorf("Songstress can't read your library: %s — check that the music folder exists and the containers' user (PUID/PGID) can read it", reason)}
+		return &finalError{&LibraryError{Code: h.Code, Reason: h.Reason}}
 	}
 	return nil
+}
+
+// LibraryError is a library the server can't read, in its own words: Reason
+// is the sentence it says why with (without this machine's paths), Code its
+// fixed code (missing, permission, selinux, …; "" from servers before it).
+// Action and AfterFix are the import's check, when the server has one: the
+// one thing to do, and what follows the fix ("check_again": Check again in
+// Songstress sees it; "restart": Songstress must start again). Both "" when
+// it has none. Command is the action's exact line to run or type, which a
+// newer server says apart from it ("" when it has none, or says it inside).
+type LibraryError struct {
+	Code, Reason              string
+	Action, Command, AfterFix string
+}
+
+// readCheck fills lib's Action and AfterFix from the check the server keeps
+// with the music folder's import (GET /api/songstress/imports/state, an
+// admin's): the first library whose import ended unreadable or empty. One
+// look; a server without the route or the check, or an answer it can't read,
+// leaves lib as it is.
+func (s Stack) readCheck(ctx context.Context, token string, lib *LibraryError) {
+	code, raw, err := s.do(ctx, http.MethodGet, "/api/songstress/imports/state", token, nil)
+	if err != nil || code != http.StatusOK {
+		return
+	}
+	var state struct {
+		Current []struct {
+			Status string `json:"status"`
+			Check  *struct {
+				Code    string `json:"code"`
+				Action  string `json:"action"`
+				Command string `json:"command"`
+				Facts   struct {
+					AfterFix string `json:"after_fix"`
+				} `json:"facts"`
+			} `json:"check"`
+		} `json:"current"`
+	}
+	if json.Unmarshal(raw, &state) != nil {
+		return
+	}
+	for _, imp := range state.Current {
+		c := imp.Check
+		if c == nil || c.Code == "" || c.Code == "ok" || (imp.Status != "unreadable" && imp.Status != "empty") {
+			continue
+		}
+		if c.Facts.AfterFix == "check_again" || c.Facts.AfterFix == "restart" {
+			lib.Action, lib.Command, lib.AfterFix = c.Action, c.Command, c.Facts.AfterFix
+		}
+		return
+	}
+}
+
+func (e *LibraryError) Error() string {
+	reason := e.Reason
+	if reason == "" {
+		reason = "it can't read the music folder"
+	}
+	return fmt.Sprintf("Songstress can't read your library: %s — check that the music folder exists and the containers' user (PUID/PGID) can read it", reason)
+}
+
+// Answering reports whether the server answers /api/health now: one look,
+// no waiting.
+func (s Stack) Answering(ctx context.Context) bool {
+	if s.Client == nil {
+		s.Client = &http.Client{Timeout: 5 * time.Second}
+	}
+	code, _, err := s.do(ctx, http.MethodGet, "/api/health", "", nil)
+	return err == nil && code == http.StatusOK
 }
 
 func (s Stack) do(ctx context.Context, method, path, token string, body any) (int, []byte, error) {

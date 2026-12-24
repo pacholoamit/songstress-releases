@@ -127,7 +127,7 @@ Spotify-Connect style.
 - Download whole artists, albums, and playlists on demand ("Add to Library"),
   filed into your library through the same verified-lossless pipeline
 - A live dashboard: what passed / failed / is queued per service, scheduled
-  sweep progress, worker concurrency, VPN rotation
+  sweep progress and worker concurrency
 - **12 lossless stores** — Tidal/Qobuz (Hi-Res), Deezer/Amazon/NetEase/
   JOOX/Migu/Kuwo (FLAC), Apple (ALAC), plus SoundCloud/YouTube/Pandora (lossy) —
   each toggled, drag-to-reorder
@@ -214,6 +214,16 @@ On TrueNAS SCALE, run it as root and keep the install on a pool dataset (for
 example `--install-dir /mnt/tank/apps/songstress`): TrueNAS doesn't keep the
 boot drive's files across system updates.
 
+**Memory.** The installer gives Songstress a memory ceiling of about three
+quarters of the memory Docker has, at most `4g` (`SONGSTRESS_MEM_LIMIT` in the
+install's `.env`). On Docker Desktop, Docker has what its Settings ▸ Resources
+give it, not all of the computer's memory. So at the ceiling the system stops a
+process inside Songstress, which starts again, rather than whatever is largest
+on the machine. Its `/tmp` is memory too, counted inside that ceiling, so it
+gets the smaller of `1536m` and half the ceiling (`SONGSTRESS_TMP_SIZE`). With
+less than 2 GB, a large first import may not finish: the installer says so
+before it starts anything, and goes on.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/pacholoamit/songstress-releases/main/install.sh | sh
 ```
@@ -223,15 +233,22 @@ That's it. The line installs the `songstress` CLI (into `~/.local/bin`, or
 
 1. asks where the install lives (`~/songstress` by default) and where your
    music is;
-2. checks Docker and your ports, and asks what you want: VPN egress for
-   downloads, your admin email;
-3. generates compose files pinned to tested image versions, with generated
+2. checks Docker and your ports, and asks for your admin email;
+3. pulls the image, and with it checks that Songstress can read your music
+   folder ([the folder check](#the-folder-check));
+4. generates compose files pinned to tested image versions, with generated
    secrets kept in a `.env` only you can read;
-4. pulls the image and brings Songstress up: one container that is the music
+5. brings Songstress up: one container that is the music
    server (it scans, streams and transcodes your library), its datastore, the
    dashboard and the acquisition worker. It reports success only when the
    server answers, its worker has reported in, and it serves your library
    itself, not merely when a container started.
+
+If that last check fails, the installer says what is running, whether the web
+app answers, and the one next step. For a music folder Songstress can't read,
+the next step is Songstress's own: what to fix, then either Check again in
+Songstress or running the installer again, whichever Songstress says the fix
+needs. It also says how to stop the install, or undo it.
 
 The last screen lists the address to open (on this machine and from your other
 devices) and your admin email. The generated password is
@@ -254,6 +271,12 @@ songstress install --yes --music-dir /srv/music
 anything is written: pick another with `--port` (the dashboard's) or
 `--voice-port` ([Jam voice](#jam-voice)'s).
 
+**Who Songstress runs as.** The container runs as you (your user and group
+ids), or, when you install as root, as the owner of your music folder.
+`--puid` and `--pgid` choose other ids, for example those of the user who owns
+a network share. A re-run keeps them, and also keeps a `PUID` or `PGID` you
+change in `.env` yourself.
+
 **Re-running is safe.** Run `songstress install` again to change an answer:
 your data, the admin sign-in and every generated password are kept, the
 earlier answers are the defaults, and settings you added to the generated
@@ -273,6 +296,11 @@ curl -fsSL https://raw.githubusercontent.com/pacholoamit/songstress-releases/mai
 A re-run never moves an install to an older release. To install a particular
 CLI release, set `SONGSTRESS_CLI_VERSION=cli-vX.Y.Z` for the install line.
 
+**Behind a proxy.** A proxy you give the container with the standard
+`HTTP_PROXY` and `HTTPS_PROXY` variables (in your own compose, or Docker's
+proxy settings) carries every request Songstress makes: search, cover art and
+lyrics as well as downloads.
+
 **Stopping or removing it.** The compose project is named after the install
 directory, so `docker compose -p songstress down` stops the stack and removes
 its containers. Your data
@@ -285,6 +313,32 @@ workflow](.github/workflows/cli.yml) with `CGO_ENABLED=0 -trimpath` (build it
 yourself and compare), every download is sha256-verified by
 [`install.sh`](install.sh), and the generated compose files are plain YAML you
 can read before ever running `docker compose up`.
+
+### The folder check
+
+Before anything is written, the installer runs Songstress's own check of your
+music folder. It runs in a throwaway container with the folder read-only and no
+network, as the user Songstress will run as. If Songstress can't read the
+folder, or finds nothing in it to play, you see Songstress's own words: what is
+wrong, and how to fix it, with any command or line to type on a line of its
+own, to copy as it is. The installer then offers what it can do itself, each
+only if you say yes:
+
+- let every user on the machine read the folder (`chmod -R a+rX`), when you own
+  it or install as root. It never offers this for a system folder: `/`, a
+  top-level folder like `/srv`, or a home folder itself, where it would make
+  everything readable, keys and mail too. There it offers another folder;
+- run Songstress as the folder's owner (never on Docker Desktop, where every
+  file shows as owned by whoever looks), as the owner of a network share, or as
+  user 0 in rootless Docker;
+- add `:z` to the music line for SELinux, never for a system folder like
+  `/home`;
+- choose another folder.
+
+You can also fix it yourself and check again, or go on without fixing it.
+Songstress then starts anyway, and says the same in the app until it can read
+the folder. With `--yes` nothing is asked: the installer says what it found,
+and goes on. Songstress releases from before the check are not checked.
 
 ### Networking is up to you
 
@@ -314,10 +368,6 @@ If you serve it on a public domain, re-run the installer with
 generated `.env` — a re-run keeps it) so invite and password-reset links in
 emails point at your domain instead of `http://localhost:8090`.
 
-> Egress VPN is a different thing and still built in: `--components vpn` routes
-> **acquisition traffic out** through [gluetun](#vpn-egress-gluetun). That's
-> download privacy, not inbound access.
-
 ### Jam voice
 
 People in a Jam can talk to each other. Their voices go through your server and
@@ -338,8 +388,7 @@ voice's port (UDP, and TCP too) on your router to this machine, and put your
 public IP under **Manage › Server › Access › Jam voice › Public addresses for
 voice**. That card also says what voice is doing (for example "Listening on
 UDP port 8093 and the same TCP port"), and turns it off. In a browser the
-microphone needs https; the desktop app talks over plain http too. With the
-VPN on, see [Jam voice behind the VPN](#jam-voice-behind-the-vpn).
+microphone needs https; the desktop app talks over plain http too.
 
 ## Quickstart
 
@@ -359,6 +408,10 @@ MUSIC_DIR=/path/to/your/music
 
 # recommended
 TZ=UTC
+
+# who Songstress runs as: left out, your music folder's owner
+# PUID=1000
+# PGID=1000
 
 # accounts — invite-only (see "Accounts & invites"). Set this pair to pick your
 # operator sign-in; leave empty to create the admin in-app on first connect.
@@ -391,8 +444,9 @@ services:
     container_name: songstress
     env_file: .env
     environment:
-      - PUID=1000
-      - PGID=1000
+      # your music folder's path on this machine, so Songstress names it as
+      # you know it when it can't read it
+      - SONGSTRESS_MUSIC_HOST_DIR=${MUSIC_DIR}
     ports:
       - "8090:8090"
       # Jam voice, and the same TCP port for networks that block UDP: the
@@ -403,7 +457,11 @@ services:
       - ./data:/pb/pb_data
       - ${MUSIC_DIR}:/music
     tmpfs:
-      - /tmp:mode=1777
+      - /tmp:mode=1777,size=${SONGSTRESS_TMP_SIZE:-1536m}
+    # the most memory Songstress may use (its /tmp counts too): at most about
+    # three quarters of the memory Docker has
+    # 4g needs 5.3 GB for Docker (Docker Desktop's memory limit); with less, set SONGSTRESS_MEM_LIMIT in .env
+    mem_limit: ${SONGSTRESS_MEM_LIMIT:-4g}
     restart: unless-stopped
 ```
 
@@ -506,10 +564,10 @@ when it starts for the first time; from then on you change them in the app.
 | `TRANSCODE_LIVE_STREAM` / `TRANSCODE_LIVE_MAX` | `1` / `8` | A transcoded stream not cached yet plays while the server encodes it, up to `TRANSCODE_LIVE_MAX` at a time. `0` waits for the whole encode instead. |
 | `TRANSCODE_EXACT` | `0` | `1` sends the iPhone its MP3 at an exact length as it encodes, instead of after the whole encode. |
 | `ARTWORK_CACHE_MB` | `2048` | How much disk resized covers may take, in MB; the oldest go first past it. |
+| `GOMEMLIMIT` | half the memory ceiling | How much memory the music server keeps before it frees what it no longer needs. Unset, Songstress sets it: half of `SONGSTRESS_MEM_LIMIT`, or of the machine's memory when that is less. |
 | `UPDATE_CHECK` | `on` | Settings tells the server's admins when a newer release is out: the server reads this repository's public list of releases at start and every six hours, and sends nothing about you or your music. `off` stops it. |
 | `VOICE_PORT` | `8093` | [Jam voice](#jam-voice)'s port, UDP and the same TCP port, published on the same number inside and out. With the installer, use `--voice-port`. Keep it off `8090` and `8092`, which the container uses itself. |
 | `VOICE_STUN` | `stun.cloudflare.com:3478` | The public STUN server Jam voice asks where its port appears from the internet, for people who use your public link: `host[:port]`, up to three, comma-separated, tried in order. It is only asked that; voices still go only through your server. `off` never asks, and people outside your network then need the port forwarded. |
-| `SONGSTRESS_PB_EGRESS` | `direct` | The server's own lookups (search, cover art, lyrics) ignore an `HTTP(S)_PROXY` you give Songstress, so search keeps working while a VPN proxy is down. `proxy` sends them through it too. |
 | `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` / `SPOTIFY_REDIRECT_URI` | — | A Spotify app, for playlist import, browsing and search (*first boot*). Register the redirect verbatim, e.g. `https://music.example.com/callback/spotify`. |
 | `LASTFM_API_KEY` / `LASTFM_API_SECRET` | — | A Last.fm app: play counts, and the key each user's own Last.fm scrobbling signs with (*first boot*). ListenBrainz needs nothing here. |
 | `YTDLP_COOKIES_FILE` | — | A Netscape `cookies.txt` (its path inside the container) for YouTube Music Premium's 256k AAC. |
@@ -517,18 +575,20 @@ when it starts for the first time; from then on you change them in the app.
 | `WORKERS` | `5` | How many tracks are upgraded at once (*first boot*). |
 | `DURATION_TOLERANCE_S` | `3` | The most a replacement's length may differ from the original, in seconds (*first boot*). |
 | `SERVICE_ORDER` / `SPOTIFLAC_SOURCES` | the built-in ladder | Where the stores (`spotiflac`) sit among Soulseek and YouTube Music, e.g. `spotiflac,soulseek,ytmusic`; and which stores start on, in order, e.g. `qobuz,tidal` (*first boot*). |
+| `UPGRADE_IMPORTED` | `true` | Songs already in your music folder below the quality target are upgraded, and the file you had is always kept (*first boot*; Settings › Acquisition turns it off later). `false` leaves them as they are from the first start. |
 | `DISCOGRAPHY_OUTPUT_TEMPLATE` / `FILENAME_TEMPLATE` | `{album_artist}/{album}` / `{track_prefix}{title}` | Folder and file name for new downloads (*first boot*). |
 | `RETRY_TRANSIENT_HOURS` / `RETRY_NOMATCH_DAYS` | `6` / `30` | How long a track waits before it is retried after a temporary failure / after no store had it (*first boot*). |
-| `ROTATE_AFTER_FAILS` / `MAX_ROTATIONS` | `6` / `50` | VPN exit-IP rotation — see [Exit-IP rotation](#exit-ip-rotation) (*first boot*). |
-| `GLUETUN_URL` / `GLUETUN_API_KEY` | `http://127.0.0.1:8000` / — | gluetun's control server, for exit-IP rotation (*first boot*). |
 | `HISTORY_IMPORT_PATH` | — | A directory of legacy `flac-upgrade-results*` ledgers to import once. |
 | `SONGSTRESS_COMMUNITY_API_KEY` / `SONGSTRESS_QOBUZ_APP_ID` / `SONGSTRESS_QOBUZ_APP_SECRET` | built in | Optional overrides of the image's built-in keys for some acquisition routes — see [Acquisition provider keys](#acquisition-provider-keys). |
 | `SONGSTRESS_PROVIDER_ENDPOINTS` / `SONGSTRESS_PROVIDER_ENDPOINTS_REFRESH` | — | Advanced: a JSON file (its path inside the container) that overrides provider endpoints; and whether the server also follows the upstream endpoint list as it changes (`1`) or not (`0`). |
 | `SONGSTRESS_MEM_LIMIT` / `SONGSTRESS_TMP_SIZE` / `SONGSTRESS_CPUS` | `4g` / `1536m` / `0` | Songstress's memory ceiling, the size of its `/tmp` (memory, counted inside that ceiling), and a CPU cap (`0` = none, and never more CPUs than the host has). On a busy server raise the first two together. Applied by the installer's compose. |
-| `GLUETUN_MEM_LIMIT` / `GLUETUN_CPUS` | `256m` / `0` | The same for the VPN container. |
 
-To raise a ceiling, add the variable to `.env`, then re-run `songstress install`
-(or `docker compose up -d`). For example, a busy server might use
+To raise a ceiling, set the variable in `.env`, then re-run `songstress install`
+(or `docker compose up -d`): a re-run keeps a `SONGSTRESS_MEM_LIMIT` or
+`SONGSTRESS_TMP_SIZE` you set. The installer writes both itself: the ceiling is
+about three quarters of the memory Docker has, at most `4g`, and `/tmp` is half
+of it, at most `1536m`. It works them out again at each re-run until you set
+your own; delete a line to hand it back. For example, a busy server might use
 `SONGSTRESS_MEM_LIMIT=6g` and `SONGSTRESS_TMP_SIZE=2g`. Keep `/tmp` well
 inside the memory cap, because it is memory too.
 
@@ -574,142 +634,6 @@ control exactly when you upgrade.
 
 > The former `-all-in-one` image family is retired; those tags remain pullable
 > but frozen. Use the Quickstart above instead.
-
-## VPN egress (Gluetun)
-
-The lossless-store gateways rate-limit per exit IP (they throttle an IP after
-roughly 40 downloads), and Soulseek P2P is generally happier behind a VPN. Run
-Songstress **inside [gluetun](https://github.com/qdm12/gluetun)'s network
-namespace** so every provider request — store HTTP downloads *and* Soulseek
-transfers — leaves through the tunnel. gluetun's firewall still publishes the
-dashboard and [Jam voice](#jam-voice-behind-the-vpn)'s port on your LAN, and
-lets local clients reach Songstress directly.
-
-Add a `gluetun` service and join Songstress to its network namespace.
-Additions relative to the Quickstart `compose.yaml`:
-
-```yaml
-services:
-  gluetun:
-    image: qmcgaw/gluetun:v3
-    container_name: songstress-gluetun
-    cap_add:
-      - NET_ADMIN
-    devices:
-      - /dev/net/tun:/dev/net/tun
-    ports:
-      - "8090:8090"          # dashboard — published here because Songstress shares this netns
-      - "${VOICE_PORT:-8093}:${VOICE_PORT:-8093}/udp"   # Jam voice, and the same TCP port
-      - "${VOICE_PORT:-8093}:${VOICE_PORT:-8093}/tcp"
-    volumes:
-      - ./gluetun:/gluetun   # holds auth/config.toml (see Exit-IP rotation)
-    environment:
-      - VPN_SERVICE_PROVIDER=${VPN_SERVICE_PROVIDER:-protonvpn}
-      - VPN_TYPE=wireguard
-      - WIREGUARD_PRIVATE_KEY=${WIREGUARD_PRIVATE_KEY}
-      - WIREGUARD_ADDRESSES=${WIREGUARD_ADDRESSES:-10.2.0.2/32}
-      - FIREWALL_INPUT_PORTS=8090,${VOICE_PORT:-8093}           # keep the UI and Jam voice reachable
-      - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNET:-172.16.0.0/12}  # LAN/Docker traffic bypasses the tunnel
-      - DNS_KEEP_NAMESERVER=on                                  # keep Docker DNS so compose service names resolve
-      - TZ=${TZ:-UTC}
-    restart: unless-stopped
-
-  songstress:
-    # …everything from the Quickstart service, minus `ports:`, plus:
-    network_mode: "service:gluetun"   # share gluetun's netns — all egress via the tunnel
-    depends_on:
-      gluetun:
-        condition: service_started
-```
-
-```sh
-docker compose up -d
-```
-
-The overlay defaults to **ProtonVPN over WireGuard**. Add these to your `.env`:
-
-```sh
-VPN_SERVICE_PROVIDER=protonvpn
-WIREGUARD_PRIVATE_KEY=wOEI9c…=      # from your provider's WireGuard config
-WIREGUARD_ADDRESSES=10.2.0.2/32     # the tunnel address your provider assigns
-LAN_SUBNET=172.16.0.0/12           # add your LAN, e.g. 172.16.0.0/12,192.168.1.0/24
-```
-
-| Variable | Example | Notes |
-|---|---|---|
-| `VPN_SERVICE_PROVIDER` | `protonvpn` | Any [gluetun-supported provider](https://github.com/qdm12/gluetun-wiki) (`nordvpn`, `surfshark`, `private internet access`, …). |
-| `WIREGUARD_PRIVATE_KEY` | `wOEI9c…=` | From your provider's WireGuard config. |
-| `WIREGUARD_ADDRESSES` | `10.2.0.2/32` | The tunnel address your provider assigns. |
-| `LAN_SUBNET` | `192.168.1.0/24` | Comma-separated subnet(s) that **bypass** the tunnel so LAN clients and the compose network still reach Songstress. Defaults to Docker's `172.16.0.0/12`. |
-
-> **OpenVPN provider?** gluetun speaks it too — set `VPN_TYPE=openvpn` with
-> `OPENVPN_USER` / `OPENVPN_PASSWORD` instead of the WireGuard keys. See the
-> [gluetun wiki](https://github.com/qdm12/gluetun-wiki).
-
-### Jam voice behind the VPN
-
-With `--components vpn` the installer publishes [Jam voice](#jam-voice)'s port
-on gluetun and lets it through gluetun's firewall. gluetun sends voice's
-answers out directly over TCP to everyone who reaches the port, but over UDP
-only to the addresses in `LAN_SUBNET`: a UDP answer to anyone else goes into
-the tunnel and never arrives.
-
-- **People on your network** talk with nothing to set up. Add your LAN to
-  `LAN_SUBNET` (for example `172.16.0.0/12,192.168.1.0/24`) so they talk over
-  UDP rather than TCP.
-- **People outside it** reach voice over TCP: forward voice's port over TCP on
-  your router to this machine and put your public IP under **Manage › Server ›
-  Access › Jam voice › Public addresses for voice**. Voice's own way in (STUN) asks from
-  inside the tunnel, so it finds the VPN's exit, which lets people in only
-  where that VPN's NAT allows it.
-
-### Exit-IP rotation
-
-When a gateway starts throttling, Songstress can bounce the tunnel for a fresh
-exit IP and carry on. The worker drives gluetun's **control server** at
-`http://127.0.0.1:8000` — `localhost`, because the app shares gluetun's netns
-(only change `GLUETUN_URL` when you point Songstress at a *separate* gluetun
-container).
-
-gluetun **v3.40.1+ authenticates every control-server route** (the
-`qmcgaw/gluetun:v3` image is well past that), so grant an API key for the two
-routes Songstress calls by dropping an auth file into the mounted gluetun volume
-(`./gluetun` → `/gluetun`):
-
-```toml
-# ./gluetun/auth/config.toml
-[[roles]]
-name = "songstress"
-routes = ["GET /v1/publicip/ip", "PUT /v1/vpn/status"]
-auth = "apikey"
-apikey = "REPLACE_WITH_A_GENERATED_KEY"
-```
-
-Generate a key with `docker run --rm qmcgaw/gluetun genkey`, set the **same**
-value as `GLUETUN_API_KEY` in `.env`, and enable the **Gluetun** connection under
-**Settings → Connections** (Songstress sends it as the `X-API-Key` header).
-Rotation only arms when that connection is enabled **and** carries a key.
-
-```sh
-GLUETUN_URL=http://127.0.0.1:8000
-GLUETUN_API_KEY=your-generated-key
-```
-
-Two knobs live in **Manage → Acquisition** (the *VPN rotation* card — seeded from
-`.env` on first boot, editable thereafter):
-
-- **`ROTATE_AFTER_FAILS`** (default `6`) — after this many rate-limit failures
-  *in a row* on the current exit, the worker reconnects gluetun and waits up to
-  ~60s for the IP to change before resuming the sweep. A successful upgrade
-  resets the streak.
-- **`MAX_ROTATIONS`** (default `50`) — ceiling on rotations per sweep, so a
-  persistently throttled run can't loop forever.
-
-Rotation is a sweep-time reaction to rate-limit streaks; a run that never trips a
-limit never rotates.
-
-> **TrueNAS SCALE:** its middleware mangles `network_mode: service:gluetun` — use
-> `network_mode: "container:songstress-gluetun"` instead, and start gluetun first.
 
 ## Desktop installers & auto-updates
 
@@ -786,7 +710,7 @@ defense. If you add one, leave these outside it:
 
 Built around, and grateful to:
 [PocketBase](https://pocketbase.io/) ·
-[slskd](https://github.com/slskd/slskd) · [gluetun](https://github.com/qdm12/gluetun) ·
+[slskd](https://github.com/slskd/slskd) ·
 [yt-dlp](https://github.com/yt-dlp/yt-dlp) · [ytmusicapi](https://github.com/sigma67/ytmusicapi) ·
 [spotipy](https://github.com/spotipy-dev/spotipy) ·
 [lumepart/Explo](https://github.com/LumePart/Explo)

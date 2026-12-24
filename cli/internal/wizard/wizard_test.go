@@ -49,21 +49,22 @@ func TestPortValidator(t *testing.T) {
 	}
 }
 
-// The music path comes back absolute, and the VPN choice lands in the answers.
-func TestFinishMakesTheLibraryAbsoluteAndKeepsTheVPNChoice(t *testing.T) {
+// The music path comes back absolute, and an install's own VPN stays in the
+// answers: the wizard never asks about one.
+func TestFinishMakesTheLibraryAbsoluteAndKeepsTheOwnVPN(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	for _, vpn := range []bool{true, false} {
-		st := &state{port: "8090", voicePort: "8093", vpn: vpn}
-		a, _, err := finish(st, deploy.Answers{MusicDir: "~/Music"}, deploy.Secrets{}, Options{})
+	for _, own := range []bool{true, false} {
+		st := &state{port: "8090", voicePort: "8093", ownVPN: own}
+		a, _, err := finish(st, deploy.Answers{MusicDir: "~/Music", OwnVPN: own}, deploy.Secrets{}, Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if a.MusicDir != filepath.Join(home, "Music") {
 			t.Errorf("music dir %q is not absolute", a.MusicDir)
 		}
-		if a.VPN != vpn {
-			t.Errorf("VPN chosen %v, answered %v", vpn, a.VPN)
+		if a.OwnVPN != own {
+			t.Errorf("own VPN %v came back %v", own, a.OwnVPN)
 		}
 	}
 	if _, _, err := finish(&state{port: "http", voicePort: "8093"}, deploy.Answers{MusicDir: "/m"}, deploy.Secrets{}, Options{}); err == nil {
@@ -84,7 +85,7 @@ func TestVoicePort(t *testing.T) {
 			t.Errorf("voice port %q beside the dashboard's 9000 must be refused", voice)
 		}
 	}
-	st := &state{port: "9000", vpn: true}
+	st := &state{port: "9000", ownVPN: true}
 	check := voicePortValidator(st, func(p int) bool { return p == 8094 })
 	for in, want := range map[string]string{"8093": "", "8094": "already in use", "9000": "one of its own", "8000": "gluetun", "x": "port number"} {
 		err := check(in)
