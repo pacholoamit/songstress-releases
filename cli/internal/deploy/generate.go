@@ -29,23 +29,22 @@ type Rendered struct {
 	ComposeArgs []string
 }
 
-// Generate renders the deployment for the chosen components. It validates
-// cross-field requirements and never touches the filesystem.
+// Generate renders the deployment. It validates cross-field requirements and
+// never touches the filesystem.
 //
 // Access networking is the operator's own: the stack publishes the dashboard
 // port and Jam voice's port on the host, and nothing here terminates TLS or
-// joins a tailnet.
+// joins a tailnet. An install with its own VPN (Answers.OwnVPN) runs inside
+// that file's gluetun instead, which publishes them; the file is passed to
+// compose as it is and never rendered here.
 func Generate(a Answers, s Secrets, m Manifest) (Rendered, error) {
 	if a.MusicDir == "" {
 		return Rendered{}, fmt.Errorf("music dir is required")
 	}
-	if a.VPN && s.WGPrivateKey == "" {
-		return Rendered{}, fmt.Errorf("vpn requires a wireguard private key")
-	}
 	if a.VoicePort == 0 {
 		a.VoicePort = DefaultVoicePort
 	}
-	if err := VoicePortProblem(a.VoicePort, a.Port, a.VPN); err != nil {
+	if err := VoicePortProblem(a.VoicePort, a.Port, a.OwnVPN); err != nil {
 		return Rendered{}, fmt.Errorf("voice port %d: %w", a.VoicePort, err)
 	}
 
@@ -69,21 +68,11 @@ func Generate(a Answers, s Secrets, m Manifest) (Rendered, error) {
 		out.Files[target] = b.Bytes()
 		return nil
 	}
-	overlay := func(name, target string) error {
-		if err := render(name, target, ctx); err != nil {
-			return err
-		}
-		out.ComposeArgs = append(out.ComposeArgs, "-f", target)
-		return nil
-	}
-
 	if err := render("compose.yaml.tmpl", "compose.yaml", ctx); err != nil {
 		return Rendered{}, err
 	}
-	if a.VPN {
-		if err := overlay("compose.vpn.yaml.tmpl", "compose.vpn.yaml"); err != nil {
-			return Rendered{}, err
-		}
+	if a.OwnVPN {
+		out.ComposeArgs = append(out.ComposeArgs, "-f", VPNOverlay)
 	}
 	if err := render("env.tmpl", ".env", envCtx{tmplCtx: ctx, S: s}); err != nil {
 		return Rendered{}, err

@@ -49,7 +49,7 @@ func TestPinnedImagesResolve(t *testing.T) {
 func TestSplitRef(t *testing.T) {
 	cases := map[string][3]string{
 		"ghcr.io/pacholoamit/songstress:v0.31.0": {"ghcr.io", "pacholoamit/songstress", "v0.31.0"},
-		"qmcgaw/gluetun:v3":                      {"docker.io", "qmcgaw/gluetun", "v3"},
+		"grafana/grafana:11.1.0":                 {"docker.io", "grafana/grafana", "11.1.0"},
 		"postgres:15-alpine":                     {"docker.io", "library/postgres", "15-alpine"},
 		"localhost:5000/songstress:e2e":          {"localhost:5000", "songstress", "e2e"},
 	}

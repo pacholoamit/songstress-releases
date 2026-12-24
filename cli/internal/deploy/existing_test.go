@@ -85,14 +85,14 @@ func TestParseEnvToleratesHandEdits(t *testing.T) {
 // A re-run keeps every secret a running stack depends on; only values the
 // operator may legitimately replace take the new one.
 func TestMergeSecretsNeverRotatesWhatTheStackDependsOn(t *testing.T) {
-	prev := Secrets{AdminPassword: "admin-old", WGPrivateKey: "wg-old", SMTPPassword: "smtp-old"}
-	given := Secrets{AdminPassword: "admin-new", WGPrivateKey: "wg-new", SMTPPassword: "smtp-new"}
+	prev := Secrets{AdminPassword: "admin-old", SMTPPassword: "smtp-old"}
+	given := Secrets{AdminPassword: "admin-new", SMTPPassword: "smtp-new"}
 
 	merged := MergeSecrets(prev, given)
 	if merged.AdminPassword != "admin-old" {
 		t.Fatalf("a re-run rotated a first-boot secret: %+v", merged)
 	}
-	if merged.WGPrivateKey != "wg-new" || merged.SMTPPassword != "smtp-new" {
+	if merged.SMTPPassword != "smtp-new" {
 		t.Fatalf("operator-replaceable secrets should take the new value: %+v", merged)
 	}
 	// Nothing given: everything kept.
@@ -126,14 +126,14 @@ func TestRedactedHidesEverySecret(t *testing.T) {
 			f.SetString("sentinel-" + v.Type().Field(i).Name)
 		}
 	}
-	s.Extra = map[string]string{"GLUETUN_API_KEY": "sentinel-extra", "EMPTY": ""}
+	s.Extra = map[string]string{"SPOTIFY_CLIENT_SECRET": "sentinel-extra", "EMPTY": ""}
 	r := reflect.ValueOf(s.Redacted())
 	for i := 0; i < r.NumField(); i++ {
 		if f := r.Field(i); f.Kind() == reflect.String && f.String() != Hidden {
 			t.Errorf("Redacted leaves %s = %q", r.Type().Field(i).Name, f.String())
 		}
 	}
-	if extra := s.Redacted().Extra; extra["GLUETUN_API_KEY"] != Hidden || extra["EMPTY"] != "" {
+	if extra := s.Redacted().Extra; extra["SPOTIFY_CLIENT_SECRET"] != Hidden || extra["EMPTY"] != "" {
 		t.Errorf("Redacted extras = %v", extra)
 	}
 	if got := (Secrets{}).Redacted(); !reflect.DeepEqual(got, Secrets{}) {
@@ -143,14 +143,18 @@ func TestRedactedHidesEverySecret(t *testing.T) {
 
 // What the operator added to .env by hand survives a re-run byte for byte; what
 // the installer writes itself, and what older releases wrote for features since
-// removed (Tailscale, the music server beside Songstress), does not come back
-// as theirs.
+// removed (Tailscale, the music server beside Songstress, the VPN's exit
+// rotation, and a VPN whose compose.vpn.yaml is gone), does not come back as
+// theirs.
 func TestHandAddedSettingsSurviveARerun(t *testing.T) {
 	dir := t.TempDir()
 	prevEnv := "TZ=UTC\nNAVIDROME_PASSWORD=nd\nNAVIDROME_URL=http://nd:4533\nNAVIDROME_USERNAME=you\n" +
 		"NAVIDROME_PORT=4533\nAUDIOMUSE_API_TOKEN=t\nAUDIOMUSE_PASSWORD=p\nAUDIOMUSE_DB_PASSWORD=d\n" +
+		"VPN_SERVICE_PROVIDER=protonvpn\nWIREGUARD_PRIVATE_KEY=wg\nWIREGUARD_ADDRESSES=10.2.0.2/32\n" +
 		"LAN_SUBNET=10.0.0.0/8\nTS_AUTHKEY=tskey-old\n" +
-		"# my additions\nLOG_LEVEL=DEBUG\nGLUETUN_API_KEY=" + quoteEnv("k$y #1") + "\nSPOTIFY_CLIENT_ID=abc\nnot a pair\n"
+		"# my additions\nLOG_LEVEL=DEBUG\nGLUETUN_API_KEY=k\nROTATE_AFTER_FAILS=6\nMAX_ROTATIONS=50\n" +
+		"SONGSTRESS_PB_EGRESS=proxy\nGLUETUN_URL=http://127.0.0.1:8000\nGLUETUN_MEM_LIMIT=256m\n" +
+		"SPOTIFY_CLIENT_SECRET=" + quoteEnv("k$y #1") + "\nSPOTIFY_CLIENT_ID=abc\nnot a pair\n"
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(prevEnv), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -159,15 +163,14 @@ func TestHandAddedSettingsSurviveARerun(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := e.Secrets()
-	want := map[string]string{"LOG_LEVEL": "DEBUG", "GLUETUN_API_KEY": "k$y #1", "SPOTIFY_CLIENT_ID": "abc"}
+	want := map[string]string{"LOG_LEVEL": "DEBUG", "SPOTIFY_CLIENT_SECRET": "k$y #1", "SPOTIFY_CLIENT_ID": "abc"}
 	if !reflect.DeepEqual(s.Extra, want) {
 		t.Fatalf("extras = %v, want %v", s.Extra, want)
 	}
 
 	m, _ := LoadManifest()
 	a := baseAnswers()
-	a.VPN = true
-	s.AdminPassword, s.WGPrivateKey = "admin", "wg"
+	s.AdminPassword = "admin"
 	r, err := Generate(a, s, m)
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +182,9 @@ func TestHandAddedSettingsSurviveARerun(t *testing.T) {
 		}
 	}
 	for _, retired := range []string{"TS_AUTHKEY", "NAVIDROME_PASSWORD", "NAVIDROME_URL", "NAVIDROME_USERNAME", "NAVIDROME_PORT",
-		"AUDIOMUSE_API_TOKEN", "AUDIOMUSE_PASSWORD", "AUDIOMUSE_DB_PASSWORD"} {
+		"AUDIOMUSE_API_TOKEN", "AUDIOMUSE_PASSWORD", "AUDIOMUSE_DB_PASSWORD", "GLUETUN_API_KEY", "GLUETUN_URL",
+		"ROTATE_AFTER_FAILS", "MAX_ROTATIONS", "SONGSTRESS_PB_EGRESS", "VPN_SERVICE_PROVIDER", "WIREGUARD_PRIVATE_KEY",
+		"WIREGUARD_ADDRESSES", "LAN_SUBNET", "GLUETUN_MEM_LIMIT"} {
 		if _, ok := env[retired]; ok {
 			t.Errorf("the retired %s came back", retired)
 		}
@@ -228,17 +233,70 @@ func TestLoadExisting(t *testing.T) {
 	if err := WriteLock(dir, Lock{Answers: Answers{Port: 9000}}); err != nil {
 		t.Fatal(err)
 	}
-	envFile := "SONGSTRESS_ADMIN_PASSWORD=" + quoteEnv("admin pass$") + "\nLAN_SUBNET=10.0.0.0/8\nSMTP_PASSWORD=x\n"
+	envFile := "SONGSTRESS_ADMIN_PASSWORD=" + quoteEnv("admin pass$") + "\nSMTP_PASSWORD=x\n"
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(envFile), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if e, err = LoadExisting(dir); err != nil || !e.Found() || !e.HasLock {
 		t.Fatalf("found=%v lock=%v err=%v", e.Found(), e.HasLock, err)
 	}
-	if e.Secrets().AdminPassword != "admin pass$" || e.Lock.Answers.Port != 9000 || e.HadMusicServer() {
+	if e.Secrets().AdminPassword != "admin pass$" || e.Lock.Answers.Port != 9000 || e.HadMusicServer() || e.OwnVPN {
 		t.Fatalf("got %+v / %+v", e.Secrets(), e.Lock.Answers)
 	}
-	if keep := e.Keep(); keep["LAN_SUBNET"] != "10.0.0.0/8" || keep["SMTP_PASSWORD"] != "" {
-		t.Fatalf("keep must carry only allow-listed non-secrets: %v", keep)
+}
+
+// An install an earlier CLI set up with a VPN keeps it as its own: the
+// compose.vpn.yaml in its directory, whatever it holds, makes the stack run
+// inside that gluetun again, and the VPN's settings stay in .env with it —
+// never rendered, so never rewritten.
+func TestAnInstallsOwnVPNIsKept(t *testing.T) {
+	dir := t.TempDir()
+	lock := `{"answers": {"music_dir": "/srv/music", "port": 8090, "vpn": true}}`
+	env := "SONGSTRESS_ADMIN_PASSWORD=admin\nVPN_SERVICE_PROVIDER=mullvad\nWIREGUARD_PRIVATE_KEY=wg-7f3k\n" +
+		"WIREGUARD_ADDRESSES=10.64.0.2/32\nLAN_SUBNET=192.168.1.0/24\nGLUETUN_API_KEY=k\n"
+	for name, content := range map[string]string{LockName: lock, ".env": env, VPNOverlay: "# mine now\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, err := LoadExisting(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.OwnVPN || !e.Lock.Answers.ManagedVPN {
+		t.Fatalf("own VPN %v, set up by the CLI %v", e.OwnVPN, e.Lock.Answers.ManagedVPN)
+	}
+	m, _ := LoadManifest()
+	a := baseAnswers()
+	a.OwnVPN = e.OwnVPN
+	r, err := Generate(a, e.Secrets(), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.Files[VPNOverlay]; ok {
+		t.Fatal("the installer must never write the VPN's file: it is the operator's own")
+	}
+	if got := strings.Join(r.ComposeArgs, " "); got != "-f compose.yaml -f "+VPNOverlay {
+		t.Fatalf("compose args = %q", got)
+	}
+	compose := string(r.Files["compose.yaml"])
+	mustContain(t, compose, `network_mode: "service:gluetun"`)
+	mustNotContain(t, compose, "${SONGSTRESS_PORT}:8090")
+	written := ParseEnv(r.Files[".env"])
+	for k, v := range map[string]string{"VPN_SERVICE_PROVIDER": "mullvad", "WIREGUARD_PRIVATE_KEY": "wg-7f3k",
+		"WIREGUARD_ADDRESSES": "10.64.0.2/32", "LAN_SUBNET": "192.168.1.0/24"} {
+		if written[k] != v {
+			t.Errorf("the VPN's own %s=%q, want %q", k, written[k], v)
+		}
+	}
+	if _, ok := written["GLUETUN_API_KEY"]; ok {
+		t.Error("exit rotation's key is retired with it, VPN or not")
+	}
+	b, err := json.Marshal(Lock{Answers: a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"vpn"`) {
+		t.Errorf("a lock this CLI writes never says it manages a VPN: %s", b)
 	}
 }

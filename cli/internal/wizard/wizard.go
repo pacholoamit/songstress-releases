@@ -33,7 +33,7 @@ type Options struct {
 
 // state is the form-bound scratch the answers are derived from afterwards.
 type state struct {
-	vpn          bool // route downloads through the VPN
+	ownVPN       bool // the install runs inside its own gluetun (deploy.Answers.OwnVPN)
 	port         string
 	voicePort    string
 	passwordMode string // generate | choose | skip
@@ -66,8 +66,8 @@ func AskInstallDir(def string) (string, error) {
 	return deploy.AbsPath(dir)
 }
 
-// Run collects Answers (and the user-supplied VPN key and SMTP password) with
-// defaults from a previous install.
+// Run collects Answers (and the user-supplied SMTP password) with defaults
+// from a previous install.
 // Generated secrets are NOT collected here — the install command mints those.
 //
 // Access networking is deliberately absent: the stack publishes its port and
@@ -84,9 +84,9 @@ func Run(d deploy.Answers, o Options) (deploy.Answers, deploy.Secrets, error) {
 	if a.SMTPPort != 0 {
 		st.smtpPort = fmt.Sprintf("%d", a.SMTPPort)
 	}
-	st.vpn = a.VPN
+	st.ownVPN = a.OwnVPN
 
-	groups := []*huh.Group{basicsGroup(&a), componentsGroup(st), vpnGroup(st, &s)}
+	groups := []*huh.Group{basicsGroup(&a)}
 	groups = append(groups, adminGroups(st, &a, &s, o)...)
 	groups = append(groups, smtpGroups(st, &a, &s)...)
 	if err := runForm(groups...); err != nil {
@@ -225,25 +225,6 @@ func Choose(title string, options []string) (int, error) {
 	return choice, err
 }
 
-func componentsGroup(st *state) *huh.Group {
-	return huh.NewGroup(
-		huh.NewConfirm().
-			Title("Route downloads through your VPN?").
-			Description("Acquisition leaves through your WireGuard VPN (gluetun); listening stays direct. Re-run the installer to change it.").
-			Value(&st.vpn),
-	)
-}
-
-func vpnGroup(st *state, s *deploy.Secrets) *huh.Group {
-	return huh.NewGroup(
-		huh.NewInput().
-			Title("WireGuard private key").
-			Description("From your VPN provider's WireGuard config. Leave blank on a re-run to keep the current one.").
-			EchoMode(huh.EchoModePassword).
-			Value(&s.WGPrivateKey),
-	).WithHideFunc(func() bool { return !st.vpn })
-}
-
 func adminGroups(st *state, a *deploy.Answers, s *deploy.Secrets, o Options) []*huh.Group {
 	settings := []huh.Field{
 		huh.NewInput().
@@ -323,7 +304,7 @@ func finish(st *state, a deploy.Answers, s deploy.Secrets, o Options) (deploy.An
 	if _, err := fmt.Sscanf(st.voicePort, "%d", &a.VoicePort); err != nil {
 		return a, s, fmt.Errorf("invalid Jam voice port %q", st.voicePort)
 	}
-	if err := deploy.VoicePortProblem(a.VoicePort, a.Port, st.vpn); err != nil {
+	if err := deploy.VoicePortProblem(a.VoicePort, a.Port, st.ownVPN); err != nil {
 		return a, s, fmt.Errorf("Jam voice port %d: %w", a.VoicePort, err)
 	}
 	music, err := deploy.AbsPath(a.MusicDir)
@@ -355,7 +336,6 @@ func finish(st *state, a deploy.Answers, s deploy.Secrets, o Options) (deploy.An
 		a.SMTPStartTLS = false
 		s.SMTPPassword = ""
 	}
-	a.VPN = st.vpn
 	return a, s, nil
 }
 
@@ -385,7 +365,7 @@ func voicePortValidator(st *state, inUse func(int) bool) func(string) error {
 		}
 		p, _ := strconv.Atoi(strings.TrimSpace(v))
 		dashboard, _ := strconv.Atoi(strings.TrimSpace(st.port))
-		return deploy.VoicePortProblem(p, dashboard, st.vpn)
+		return deploy.VoicePortProblem(p, dashboard, st.ownVPN)
 	}
 }
 

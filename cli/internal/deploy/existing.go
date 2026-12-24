@@ -24,13 +24,21 @@ type Existing struct {
 	HasLock bool
 	// Env is the previous .env (nil when there is none).
 	Env map[string]string
+	// OwnVPN: the directory holds a compose.vpn.yaml (Answers.OwnVPN).
+	OwnVPN bool
 }
 
-// LoadExisting reads dir's lock and .env; both are optional.
+// LoadExisting reads dir's lock and .env, and looks for its own VPN; all are
+// optional.
 func LoadExisting(dir string) (Existing, error) {
 	var e Existing
 	var err error
 	if e.Lock, e.HasLock, err = ReadLock(dir); err != nil {
+		return e, err
+	}
+	if _, err := os.Stat(filepath.Join(dir, VPNOverlay)); err == nil {
+		e.OwnVPN = true
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return e, err
 	}
 	b, err := os.ReadFile(filepath.Join(dir, ".env"))
@@ -68,18 +76,19 @@ func (e Existing) OwnRunUser() (uid, gid int, ok bool) {
 func (e Existing) Secrets() Secrets {
 	return Secrets{
 		AdminPassword: e.Env["SONGSTRESS_ADMIN_PASSWORD"],
-		WGPrivateKey:  e.Env["WIREGUARD_PRIVATE_KEY"],
 		SMTPPassword:  e.Env["SMTP_PASSWORD"],
 		Extra:         e.extras(),
 	}
 }
 
-// retiredKeys were written by earlier releases of this CLI for what it no
-// longer generates: Tailscale, the Antra download route the server dropped,
-// the Discovery side-car, and the music server that ran beside Songstress
-// until Songstress became one (its data stays in data/navidrome for the first
-// start's import). A re-run drops them rather than keeping them as the
-// operator's own; the .env it replaces is kept in previous/.
+// retiredKeys were written by earlier releases of this CLI, or by hand from
+// its README, for what it no longer generates or the server no longer reads:
+// Tailscale, the Antra download route the server dropped, the Discovery
+// side-car, the music server that ran beside Songstress until Songstress
+// became one (its data stays in data/navidrome for the first start's import),
+// and the VPN's exit rotation and egress switch. A re-run drops them rather
+// than keeping them as the operator's own; the .env it replaces is kept in
+// previous/.
 var retiredKeys = map[string]bool{
 	"TS_AUTHKEY":               true,
 	"SONGSTRESS_ANTRA_API_KEY": true,
@@ -91,6 +100,24 @@ var retiredKeys = map[string]bool{
 	"NAVIDROME_USERNAME":       true,
 	"NAVIDROME_PUBLIC_URL":     true,
 	"NAVIDROME_PORT":           true,
+	"GLUETUN_URL":              true,
+	"GLUETUN_API_KEY":          true,
+	"ROTATE_AFTER_FAILS":       true,
+	"MAX_ROTATIONS":            true,
+	"SONGSTRESS_PB_EGRESS":     true,
+}
+
+// vpnKeys are the settings of the VPN an earlier CLI set up, which its
+// compose.vpn.yaml reads. While the install keeps that file they are the
+// operator's own, carried over like any other; once the file is gone a
+// re-run drops them with it.
+var vpnKeys = map[string]bool{
+	"VPN_SERVICE_PROVIDER":  true,
+	"WIREGUARD_PRIVATE_KEY": true,
+	"WIREGUARD_ADDRESSES":   true,
+	"LAN_SUBNET":            true,
+	"GLUETUN_MEM_LIMIT":     true,
+	"GLUETUN_CPUS":          true,
 }
 
 // HadMusicServer reports an install that ran Songstress beside a separate
@@ -120,7 +147,7 @@ var templateKeys = sync.OnceValue(func() map[string]bool {
 func (e Existing) extras() map[string]string {
 	var out map[string]string
 	for key, value := range e.Env {
-		if templateKeys()[key] || retiredKeys[key] || !envName.MatchString(key) {
+		if templateKeys()[key] || retiredKeys[key] || (vpnKeys[key] && !e.OwnVPN) || !envName.MatchString(key) {
 			continue
 		}
 		if out == nil {
@@ -141,21 +168,9 @@ func (e Existing) VoicePort() int {
 	return e.Lock.Answers.VoicePort
 }
 
-// Keep returns the hand-editable, non-secret .env values to carry over.
-func (e Existing) Keep() map[string]string {
-	keep := map[string]string{}
-	for _, k := range KeepKeys {
-		if v := e.Env[k]; v != "" {
-			keep[k] = v
-		}
-	}
-	return keep
-}
-
 // MergeSecrets keeps every secret the earlier install already has, so a
 // re-run changes nothing a running stack depends on. `given` wins only where a
-// new value is legitimately the operator's to change: a WireGuard key and the
-// SMTP password. The app admin's password never changes once set. The
+// new value is legitimately the operator's to change: the SMTP password. The app admin's password never changes once set. The
 // operator's own settings are carried over, and one given again (a provider
 // key from the installer's environment) takes the new value.
 func MergeSecrets(prev, given Secrets) Secrets {
@@ -173,7 +188,6 @@ func MergeSecrets(prev, given Secrets) Secrets {
 	}
 	return Secrets{
 		AdminPassword: keep(prev.AdminPassword, given.AdminPassword),
-		WGPrivateKey:  replace(prev.WGPrivateKey, given.WGPrivateKey),
 		SMTPPassword:  replace(prev.SMTPPassword, given.SMTPPassword),
 		Extra:         mergeExtra(prev.Extra, given.Extra),
 	}
