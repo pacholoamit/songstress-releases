@@ -272,17 +272,10 @@ curl -fsSL https://raw.githubusercontent.com/pacholoamit/songstress-releases/mai
 A re-run never moves an install to an older release. To install a particular
 CLI release, set `SONGSTRESS_CLI_VERSION=cli-vX.Y.Z` for the install line.
 
-**If your install had the VPN component.** Songstress no longer sets up or
-manages a VPN: there is no exit-IP rotation and no VPN setting in the app, and
-`--components vpn` is refused. An update leaves your `compose.vpn.yaml` exactly
-as it is, Songstress keeps running inside its gluetun container, and that
-container is yours to run from now on. To take it out, delete
-`compose.vpn.yaml` and re-run `songstress install`: the gluetun container and
-its settings in `.env` go, and Songstress downloads over your own connection.
-A proxy you give the container with the standard `HTTP_PROXY` and
-`HTTPS_PROXY` variables (in your own compose, or Docker's proxy settings) now
-carries every request Songstress makes alike: search, cover art and lyrics as
-well as downloads.
+**Behind a proxy.** A proxy you give the container with the standard
+`HTTP_PROXY` and `HTTPS_PROXY` variables (in your own compose, or Docker's
+proxy settings) carries every request Songstress makes: search, cover art and
+lyrics as well as downloads.
 
 **Stopping or removing it.** The compose project is named after the install
 directory, so `docker compose -p songstress down` stops the stack and removes
