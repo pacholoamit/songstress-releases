@@ -5,11 +5,15 @@ package wizard
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"github.com/charmbracelet/colorprofile"
+	"golang.org/x/term"
 
 	"github.com/pacholoamit/songstress-releases/cli/internal/deploy"
 )
@@ -29,7 +33,7 @@ type Options struct {
 
 // state is the form-bound scratch the answers are derived from afterwards.
 type state struct {
-	vpn          bool // route downloads through the VPN
+	ownVPN       bool // the install runs inside its own gluetun (deploy.Answers.OwnVPN)
 	port         string
 	voicePort    string
 	passwordMode string // generate | choose | skip
@@ -62,8 +66,8 @@ func AskInstallDir(def string) (string, error) {
 	return deploy.AbsPath(dir)
 }
 
-// Run collects Answers (and the user-supplied VPN key and SMTP password) with
-// defaults from a previous install.
+// Run collects Answers (and the user-supplied SMTP password) with defaults
+// from a previous install.
 // Generated secrets are NOT collected here — the install command mints those.
 //
 // Access networking is deliberately absent: the stack publishes its port and
@@ -80,9 +84,9 @@ func Run(d deploy.Answers, o Options) (deploy.Answers, deploy.Secrets, error) {
 	if a.SMTPPort != 0 {
 		st.smtpPort = fmt.Sprintf("%d", a.SMTPPort)
 	}
-	st.vpn = a.VPN
+	st.ownVPN = a.OwnVPN
 
-	groups := []*huh.Group{basicsGroup(&a), componentsGroup(st), vpnGroup(st, &s)}
+	groups := []*huh.Group{basicsGroup(&a)}
 	groups = append(groups, adminGroups(st, &a, &s, o)...)
 	groups = append(groups, smtpGroups(st, &a, &s)...)
 	if err := runForm(groups...); err != nil {
@@ -95,51 +99,130 @@ func Run(d deploy.Answers, o Options) (deploy.Answers, deploy.Secrets, error) {
 // runs before anything is written.
 var ErrCancelled = errors.New("setup cancelled — nothing was written")
 
+// ErrCrashed is a form that stopped on a panic of its own (huh's, its
+// terminal library's, or a field's). Every form runs before anything is
+// written, and flags need no form.
+var ErrCrashed = errors.New("the setup wizard stopped on an error of its own, and nothing was written: run the installer " +
+	"with flags instead, `songstress install --yes --music-dir <your music folder>` (`songstress install --help` lists every flag)")
+
+// termIn and termOut are the terminal the forms run in; nil keeps huh's own
+// (stdin, or /dev/tty when stdin isn't one; and stderr). Tests set a
+// pseudo-terminal here.
+var termIn, termOut *os.File
+
+// The size a form takes in a terminal that reports none (0 columns or rows:
+// expect's default pty, serial and some web consoles), where huh gave a text
+// input a negative width and panicked, and Bubble Tea drew nothing in 0 rows.
+const fallbackWidth, fallbackHeight = 80, 24
+
+// unmeasured is a terminal's output Bubble Tea can't measure: it then takes
+// the size it is given (it prefers a terminal's own, even 0 by 0).
+type unmeasured struct{ io.Writer }
+
+// programOptions are Bubble Tea's options for a form drawn on out (and read
+// from termIn, when set): a terminal that reports no size gets the fallback
+// for what it doesn't report, in the colours the terminal itself has.
+func programOptions(out *os.File) []tea.ProgramOption {
+	var opts []tea.ProgramOption
+	if termIn != nil {
+		opts = append(opts, tea.WithInput(termIn))
+	}
+	cols, rows, _ := term.GetSize(int(out.Fd()))
+	if cols > 0 && rows > 0 {
+		return append(opts, tea.WithOutput(out))
+	}
+	if cols <= 0 {
+		cols = fallbackWidth
+	}
+	if rows <= 0 {
+		rows = fallbackHeight
+	}
+	return append(opts, tea.WithOutput(unmeasured{out}), tea.WithWindowSize(cols, rows),
+		tea.WithColorProfile(colorprofile.Detect(out, os.Environ())))
+}
+
 // runForm runs the groups as one form.
-func runForm(groups ...*huh.Group) error {
-	err := huh.NewForm(groups...).WithTheme(themed()).WithAccessible(os.Getenv("ACCESSIBLE") != "").Run()
-	if errors.Is(err, huh.ErrUserAborted) {
+func runForm(groups ...*huh.Group) (err error) {
+	out := termOut
+	if out == nil {
+		out = os.Stderr
+	}
+	f := huh.NewForm(groups...).WithTheme(themed()).WithAccessible(os.Getenv("ACCESSIBLE") != "").
+		WithProgramOptions(programOptions(out)...)
+	// Bubble Tea catches a form's panic, puts the terminal back, prints the
+	// panic with a Go trace to stderr and returns no model, on which huh
+	// panics again. Neither is for a person: stderr is muted while the form
+	// runs (it draws where it was told before), and the second panic, or the
+	// first one's error, ends as ErrCrashed.
+	defer func() {
+		if recover() != nil {
+			err = ErrCrashed
+		}
+	}()
+	err = withoutStderr(f.Run)
+	switch {
+	case errors.Is(err, huh.ErrUserAborted):
 		return ErrCancelled
+	case errors.Is(err, tea.ErrProgramPanic), errors.Is(err, huh.ErrTimeout): // no timeout is set: a kill
+		return ErrCrashed
 	}
 	return err
 }
 
+// withoutStderr runs run with os.Stderr pointed at the null device.
+func withoutStderr(run func() error) error {
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		return run()
+	}
+	stderr := os.Stderr
+	os.Stderr = null
+	defer func() {
+		os.Stderr = stderr
+		null.Close()
+	}()
+	return run()
+}
+
 func basicsGroup(a *deploy.Answers) *huh.Group {
-	return huh.NewGroup(
-		huh.NewInput().
-			Title("Music library path").
-			Description("Your music folder. Songstress writes to it only when you download or upgrade music.").
-			Value(&a.MusicDir).
-			Validate(func(p string) error {
-				abs, err := deploy.AbsPath(p)
-				if err != nil {
-					return err
-				}
-				if st, err := os.Stat(abs); err != nil || !st.IsDir() {
-					return fmt.Errorf("not a directory: %s", abs)
-				}
-				return nil
-			}),
-	)
+	return huh.NewGroup(musicDirInput(&a.MusicDir))
 }
 
-func componentsGroup(st *state) *huh.Group {
-	return huh.NewGroup(
-		huh.NewConfirm().
-			Title("Route downloads through your VPN?").
-			Description("Acquisition leaves through your WireGuard VPN (gluetun); listening stays direct. Re-run the installer to change it.").
-			Value(&st.vpn),
-	)
+func musicDirInput(dir *string) *huh.Input {
+	return huh.NewInput().
+		Title("Music library path").
+		Description("Your music folder. Songstress writes to it only when you download or upgrade music.").
+		Value(dir).
+		Validate(func(p string) error {
+			abs, err := deploy.AbsPath(p)
+			if err != nil {
+				return err
+			}
+			if st, err := os.Stat(abs); err != nil || !st.IsDir() {
+				return fmt.Errorf("not a directory: %s", abs)
+			}
+			return nil
+		})
 }
 
-func vpnGroup(st *state, s *deploy.Secrets) *huh.Group {
-	return huh.NewGroup(
-		huh.NewInput().
-			Title("WireGuard private key").
-			Description("From your VPN provider's WireGuard config. Leave blank on a re-run to keep the current one.").
-			EchoMode(huh.EchoModePassword).
-			Value(&s.WGPrivateKey),
-	).WithHideFunc(func() bool { return !st.vpn })
+// AskMusicDir asks for the music folder again, checked as the first time.
+func AskMusicDir(current string) (string, error) {
+	dir := current
+	if err := runForm(huh.NewGroup(musicDirInput(&dir))); err != nil {
+		return "", err
+	}
+	return deploy.AbsPath(dir)
+}
+
+// Choose asks one question and returns the index of the option chosen.
+func Choose(title string, options []string) (int, error) {
+	choice := 0
+	opts := make([]huh.Option[int], len(options))
+	for i, o := range options {
+		opts[i] = huh.NewOption(o, i)
+	}
+	err := runForm(huh.NewGroup(huh.NewSelect[int]().Title(title).Options(opts...).Value(&choice)))
+	return choice, err
 }
 
 func adminGroups(st *state, a *deploy.Answers, s *deploy.Secrets, o Options) []*huh.Group {
@@ -221,7 +304,7 @@ func finish(st *state, a deploy.Answers, s deploy.Secrets, o Options) (deploy.An
 	if _, err := fmt.Sscanf(st.voicePort, "%d", &a.VoicePort); err != nil {
 		return a, s, fmt.Errorf("invalid Jam voice port %q", st.voicePort)
 	}
-	if err := deploy.VoicePortProblem(a.VoicePort, a.Port, st.vpn); err != nil {
+	if err := deploy.VoicePortProblem(a.VoicePort, a.Port, st.ownVPN); err != nil {
 		return a, s, fmt.Errorf("Jam voice port %d: %w", a.VoicePort, err)
 	}
 	music, err := deploy.AbsPath(a.MusicDir)
@@ -253,7 +336,6 @@ func finish(st *state, a deploy.Answers, s deploy.Secrets, o Options) (deploy.An
 		a.SMTPStartTLS = false
 		s.SMTPPassword = ""
 	}
-	a.VPN = st.vpn
 	return a, s, nil
 }
 
@@ -283,7 +365,7 @@ func voicePortValidator(st *state, inUse func(int) bool) func(string) error {
 		}
 		p, _ := strconv.Atoi(strings.TrimSpace(v))
 		dashboard, _ := strconv.Atoi(strings.TrimSpace(st.port))
-		return deploy.VoicePortProblem(p, dashboard, st.vpn)
+		return deploy.VoicePortProblem(p, dashboard, st.ownVPN)
 	}
 }
 

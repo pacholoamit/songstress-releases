@@ -16,6 +16,14 @@ SONGSTRESS_PORT=8090
 VOICE_PORT=8093
 ENABLE_TELEMETRY=true
 
+# ── memory ───────────────────────────────────────────────────────────────────
+# The most memory Songstress may use: three quarters of the memory Docker has,
+# at most 4g. Change it here and re-run the installer: it keeps yours.
+SONGSTRESS_MEM_LIMIT=4g
+# Its /tmp, in memory and counted inside that ceiling: half of it, at most 1536m.
+# Change it here and re-run the installer: it keeps yours.
+SONGSTRESS_TMP_SIZE=1536m
+
 # ── app admin (sign-in for web, desktop & mobile) ────────────────────────────
 # admin is created in-app on first client connect
 SONGSTRESS_ADMIN_EMAIL=
@@ -36,7 +44,7 @@ SMTP_TO=ops@example.com
 SMTP_STARTTLS=true
 
 # ── your settings ────────────────────────────────────────────────────────────
-# Add any of the README's "Settings" below (LOG_LEVEL, SONGSTRESS_MEM_LIMIT,
+# Add any of the README's "Settings" below (LOG_LEVEL, SONGSTRESS_CPUS,
 # SPOTIFY_CLIENT_ID, …); a re-run writes them back unchanged.
 
 ### file: compose.yaml
@@ -63,6 +71,9 @@ services:
       - TZ=${TZ}
       - PUID=${PUID}
       - PGID=${PGID}
+      # The music folder's path on this machine, so Songstress names it as you
+      # know it when it can't read it (inside, it is /music).
+      - SONGSTRESS_MUSIC_HOST_DIR=${MUSIC_DIR}
       - SONGSTRESS_ADMIN_EMAIL=${SONGSTRESS_ADMIN_EMAIL}
       - SONGSTRESS_ADMIN_PASSWORD=${SONGSTRESS_ADMIN_PASSWORD}
       # Public URL — the origin your reverse proxy / tunnel serves this on. Sets
@@ -87,13 +98,13 @@ services:
       # ── optional settings: add any of them to .env (a re-run keeps them).
       # The defaults are the server's own; README "Settings" explains each.
       - SONGSTRESS_SECRET_KEY=${SONGSTRESS_SECRET_KEY:-}
-      - SONGSTRESS_PB_EGRESS=${SONGSTRESS_PB_EGRESS:-direct}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - WRAPPED_REEL_MODE=${WRAPPED_REEL_MODE:-motion}
       - TRANSCODE_LIVE_STREAM=${TRANSCODE_LIVE_STREAM:-1}
       - TRANSCODE_LIVE_MAX=${TRANSCODE_LIVE_MAX:-8}
       - TRANSCODE_EXACT=${TRANSCODE_EXACT:-0}
       - ARTWORK_CACHE_MB=${ARTWORK_CACHE_MB:-2048}
+      - GOMEMLIMIT=${GOMEMLIMIT:-}
       - UPDATE_CHECK=${UPDATE_CHECK:-on}
       - VOICE_STUN=${VOICE_STUN:-}
       # Acquisition engine: seeds the dashboard's settings on first boot only.
@@ -102,12 +113,11 @@ services:
       - DURATION_TOLERANCE_S=${DURATION_TOLERANCE_S:-3}
       - SERVICE_ORDER=${SERVICE_ORDER:-}
       - SPOTIFLAC_SOURCES=${SPOTIFLAC_SOURCES:-}
+      - UPGRADE_IMPORTED=${UPGRADE_IMPORTED:-true}
       - DISCOGRAPHY_OUTPUT_TEMPLATE=${DISCOGRAPHY_OUTPUT_TEMPLATE:-}
       - FILENAME_TEMPLATE=${FILENAME_TEMPLATE:-}
       - RETRY_TRANSIENT_HOURS=${RETRY_TRANSIENT_HOURS:-6}
       - RETRY_NOMATCH_DAYS=${RETRY_NOMATCH_DAYS:-30}
-      - ROTATE_AFTER_FAILS=${ROTATE_AFTER_FAILS:-6}
-      - MAX_ROTATIONS=${MAX_ROTATIONS:-50}
       - HISTORY_IMPORT_PATH=${HISTORY_IMPORT_PATH:-}
       # Integrations: seed their connections on first boot only.
       - SPOTIFY_CLIENT_ID=${SPOTIFY_CLIENT_ID:-}
@@ -115,8 +125,6 @@ services:
       - SPOTIFY_REDIRECT_URI=${SPOTIFY_REDIRECT_URI:-}
       - LASTFM_API_KEY=${LASTFM_API_KEY:-}
       - LASTFM_API_SECRET=${LASTFM_API_SECRET:-}
-      - GLUETUN_URL=${GLUETUN_URL:-http://127.0.0.1:8000}
-      - GLUETUN_API_KEY=${GLUETUN_API_KEY:-}
       - YTDLP_COOKIES_FILE=${YTDLP_COOKIES_FILE:-}
       # Acquisition providers: API keys and endpoint overrides.
       - SONGSTRESS_COMMUNITY_API_KEY=${SONGSTRESS_COMMUNITY_API_KEY:-}

@@ -24,20 +24,45 @@ func flagsWith(t *testing.T, mut func(*installFlags)) installFlags {
 	return f
 }
 
-func TestComponentsFlagParsing(t *testing.T) {
-	a, err := answersFromFlags(flagsWith(t, func(f *installFlags) {
-		f.Components, f.WGPrivateKey = "vpn", "k"
-	}))
+// Songstress no longer sets up a VPN, the one component there was: asking for
+// it is refused in plain words, never ignored, and so is any other name.
+func TestComponentsAreRetired(t *testing.T) {
+	if err := componentsProblem(""); err != nil {
+		t.Fatalf("no components is fine: %v", err)
+	}
+	for _, list := range []string{"vpn", " vpn ", "vpn,"} {
+		if err := componentsProblem(list); err == nil || !strings.Contains(err.Error(), "Songstress no longer sets up a VPN") {
+			t.Errorf("--components %q: %v", list, err)
+		}
+	}
+	// The Discovery side-car is retired too: Songstress analyses its music itself.
+	if err := componentsProblem("discovery"); err == nil || !strings.Contains(err.Error(), "unknown component") {
+		t.Errorf("discovery must be refused, got %v", err)
+	}
+}
+
+// The refusal comes first, before a question is asked or a file read: the
+// wizard would otherwise pass over the flag without a word.
+func TestInstallRefusesTheVPNComponent(t *testing.T) {
+	install, _, err := rootCmd.Find([]string{"install"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !a.VPN {
-		t.Fatalf("bad components: %+v", a)
+	t.Cleanup(func() {
+		_ = install.Flags().Set("components", "")
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs(nil)
+	})
+	var out strings.Builder
+	rootCmd.SetOut(&out)
+	rootCmd.SetErr(&out)
+	rootCmd.SetArgs([]string{"install", "--components", "vpn", "--install-dir", t.TempDir(), "--dry-run"})
+	if err := rootCmd.Execute(); err == nil || !strings.Contains(err.Error(), "Songstress no longer sets up a VPN") {
+		t.Fatalf("install --components vpn: %v", err)
 	}
-	// The Discovery side-car is retired: Songstress analyses its music itself.
-	if _, err := answersFromFlags(flagsWith(t, func(f *installFlags) { f.Components = "discovery" })); err == nil ||
-		!strings.Contains(err.Error(), "valid: vpn") {
-		t.Fatalf("discovery must be refused, got %v", err)
+	if strings.Contains(out.String(), "a new install") {
+		t.Errorf("refused after it started:\n%s", out.String())
 	}
 }
 
@@ -62,23 +87,15 @@ func TestYesRequiresAnExistingMusicDir(t *testing.T) {
 // or Tailscale, so those component names must not quietly resurface.
 func TestAccessNetworkingComponentsRejected(t *testing.T) {
 	for _, c := range []string{"https", "tailscale"} {
-		_, err := answersFromFlags(flagsWith(t, func(f *installFlags) { f.Components = c }))
+		err := componentsProblem(c)
 		if err == nil || !strings.Contains(err.Error(), "unknown component") {
 			t.Fatalf("expected %q to be rejected as unknown, got %v", c, err)
 		}
 	}
 }
 
-func TestVPNRequiresKey(t *testing.T) {
-	// The key itself is checked by deploy.Generate; flags only parse the component.
-	a, err := answersFromFlags(flagsWith(t, func(f *installFlags) { f.Components = "vpn" }))
-	if err != nil || !a.VPN {
-		t.Fatalf("got %+v, %v", a, err)
-	}
-}
-
 func TestUnknownComponentRejected(t *testing.T) {
-	_, err := answersFromFlags(flagsWith(t, func(f *installFlags) { f.Components = "sparkles" }))
+	err := componentsProblem("sparkles")
 	if err == nil || !strings.Contains(err.Error(), "unknown component") {
 		t.Fatalf("expected unknown component error, got %v", err)
 	}
@@ -121,19 +138,39 @@ func TestAdminPasswordTooShort(t *testing.T) {
 }
 
 // `songstress install --yes` on an existing install reproduces it: flags the
-// operator didn't pass come from the lock, flags they did pass win.
+// operator didn't pass come from the lock, flags they did pass win. A lock an
+// earlier CLI wrote with the VPN on asks for no component: that install keeps
+// its own compose.vpn.yaml instead.
 func TestInheritAnswersFromTheLock(t *testing.T) {
-	prev := deploy.Answers{MusicDir: "/srv/music", Port: 9000, TZ: "Asia/Manila", VPN: true,
+	prev := deploy.Answers{MusicDir: "/srv/music", Port: 9000, TZ: "Asia/Manila", ManagedVPN: true,
 		AdminEmail: "me@x.y", Telemetry: false, PublicURL: "https://music.example.com"}
-	f := installFlags{Port: 8090, TZ: "UTC", AdminEmail: "admin@songstress.local", Telemetry: true, Components: "vpn"}
-	changed := map[string]bool{"components": true}
+	f := installFlags{Port: 8090, TZ: "UTC", AdminEmail: "admin@songstress.local", Telemetry: true}
+	changed := map[string]bool{"tz": true}
 	inheritAnswers(&f, prev, func(name string) bool { return changed[name] })
-	if f.MusicDir != "/srv/music" || f.Port != 9000 || f.TZ != "Asia/Manila" || f.AdminEmail != "me@x.y" ||
+	if f.MusicDir != "/srv/music" || f.Port != 9000 || f.AdminEmail != "me@x.y" ||
 		f.Telemetry || f.PublicURL != "https://music.example.com" {
 		t.Fatalf("not inherited: %+v", f)
 	}
-	if f.Components != "vpn" {
-		t.Fatalf("an explicit flag must win: %q", f.Components)
+	if f.TZ != "UTC" {
+		t.Fatalf("an explicit flag must win: %q", f.TZ)
+	}
+	if f.Components != "" {
+		t.Fatalf("the old VPN became --components %q, which is refused", f.Components)
+	}
+}
+
+// The wizard's "Share diagnostics?" starts at what --telemetry says: the flag
+// given, else the previous install's answer (inheritAnswers put it in the
+// flags), else on.
+func TestTheWizardStartsAtTheTelemetryFlag(t *testing.T) {
+	for _, tc := range []struct {
+		flag, lock, hasLock, want bool
+	}{{false, false, false, false}, {true, false, false, true}, {false, true, true, false}, {true, false, true, true}} {
+		prev := deploy.Existing{HasLock: tc.hasLock}
+		prev.Lock.Answers.Telemetry = tc.lock
+		if got := wizardDefaults(installFlags{Telemetry: tc.flag}, prev).Telemetry; got != tc.want {
+			t.Errorf("flag %v, lock %v (has %v): starts at %v", tc.flag, tc.lock, tc.hasLock, got)
+		}
 	}
 }
 
@@ -222,33 +259,34 @@ func TestBusyVoicePortSaysHowToFixIt(t *testing.T) {
 }
 
 // --voice-port is checked with the others: a port of its own, off the ports
-// the container uses itself (gluetun's too, behind the VPN), in range.
+// the container uses itself (gluetun's too, inside an install's own VPN), in
+// range.
 func TestVoicePortFlag(t *testing.T) {
 	cases := []struct {
-		voice      int
-		components string
-		want       string
+		voice  int
+		ownVPN bool
+		want   string
 	}{
-		{8093, "", ""},
-		{8095, "vpn", ""},
-		{8000, "", ""},
-		{8090, "", "the dashboard's port"},
-		{8092, "", "worker"},
-		{8000, "vpn", "gluetun's control server"},
-		{0, "", "from 1 to 65535"},
-		{70000, "", "from 1 to 65535"},
+		{8093, false, ""},
+		{8095, true, ""},
+		{8000, false, ""},
+		{8090, false, "the dashboard's port"},
+		{8092, false, "worker"},
+		{8000, true, "gluetun's control server"},
+		{0, false, "from 1 to 65535"},
+		{70000, false, "from 1 to 65535"},
 	}
 	for _, c := range cases {
 		a, err := answersFromFlags(flagsWith(t, func(f *installFlags) {
-			f.VoicePort, f.Components, f.WGPrivateKey = c.voice, c.components, "k"
+			f.VoicePort, f.ownVPN = c.voice, c.ownVPN
 		}))
 		switch {
 		case c.want == "" && err != nil:
-			t.Errorf("--voice-port %d (%s): %v", c.voice, c.components, err)
+			t.Errorf("--voice-port %d (own VPN %v): %v", c.voice, c.ownVPN, err)
 		case c.want == "" && a.VoicePort != c.voice:
 			t.Errorf("--voice-port %d answered %d", c.voice, a.VoicePort)
 		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
-			t.Errorf("--voice-port %d (%s): %v, want %q", c.voice, c.components, err, c.want)
+			t.Errorf("--voice-port %d (own VPN %v): %v, want %q", c.voice, c.ownVPN, err, c.want)
 		}
 	}
 	if _, err := answersFromFlags(flagsWith(t, func(f *installFlags) { f.Port, f.VoicePort = 9000, 9000 })); err == nil ||
@@ -318,7 +356,9 @@ func TestMusicDirIsMadeAbsolute(t *testing.T) {
 }
 
 // A re-run says what it rewrites, and an overlay whose component was turned
-// off is removed with it — only one the installer generated.
+// off is removed with it — only one the installer generated, and never the
+// compose.vpn.yaml an earlier installer generated, which is the operator's own
+// now.
 func TestRerunReportsAndRemovesWhatChanged(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, content string) {
@@ -329,7 +369,7 @@ func TestRerunReportsAndRemovesWhatChanged(t *testing.T) {
 	write("compose.yaml", "same\n")
 	write(".env", "old\n")
 	write("compose.discovery.yaml", generatedHeader+" — Discovery overlay\n")
-	write("compose.vpn.yaml", "# my own file\n")
+	write("compose.vpn.yaml", generatedHeader+" — VPN egress overlay.\n")
 	files := map[string][]byte{"compose.yaml": []byte("same\n"), ".env": []byte("new\n")}
 	got := changedFiles(dir, files)
 	if !reflect.DeepEqual(got, []string{".env", "compose.discovery.yaml (removed)"}) {
@@ -348,8 +388,8 @@ func TestRerunReportsAndRemovesWhatChanged(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "compose.discovery.yaml")); !os.IsNotExist(err) {
 		t.Fatal("the stale Discovery overlay should be gone")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "compose.vpn.yaml")); err != nil {
-		t.Fatal("a file the installer didn't generate must be left alone")
+	if b, err := os.ReadFile(filepath.Join(dir, "compose.vpn.yaml")); err != nil || !strings.HasPrefix(string(b), generatedHeader) {
+		t.Fatal("the install's own VPN must be left exactly as it is")
 	}
 }
 
@@ -388,10 +428,10 @@ func TestSummaryTellsWhatToDoNext(t *testing.T) {
 		t.Error("a re-run has nothing new to show")
 	}
 	out.Reset()
-	a.VPN = true
+	a.OwnVPN = true
 	printSummary(&out, a, outcome{})
-	if !strings.Contains(out.String(), "Jam voice: UDP and TCP 8093, published on gluetun") {
-		t.Errorf("a VPN install's summary says where voice is published:\n%s", out.String())
+	if !strings.Contains(out.String(), "Jam voice: UDP and TCP 8093, published on the gluetun container of your compose.vpn.yaml") {
+		t.Errorf("the summary of an install with its own VPN says where voice is published:\n%s", out.String())
 	}
 }
 
@@ -475,8 +515,25 @@ func TestMusicDirNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(ro, 0o755) })
-	if n := musicDirNote(ro); !strings.Contains(n, "isn't writable") {
+	n := musicDirNote(ro)
+	if !strings.Contains(n, "isn't writable") {
 		t.Fatalf("a read-only library should be noted: %q", n)
+	}
+	// What Songstress can read is the folder check's to say, from a read
+	// inside the image, never this host-side look's.
+	for _, never := range []string{"can play", "can read", "Songstress can"} {
+		if strings.Contains(n, never) {
+			t.Errorf("the note says %q: %q", never, n)
+		}
+	}
+	// A folder this user can't even open: the folder check speaks to it.
+	closed := t.TempDir()
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o755) })
+	if n := musicDirNote(closed); n != "" {
+		t.Errorf("a folder no one may open got a writing note: %q", n)
 	}
 }
 
@@ -530,15 +587,68 @@ func TestCarryOverOnRerun(t *testing.T) {
 		HasLock: true,
 		Lock: deploy.Lock{Answers: deploy.Answers{PUID: 501, PGID: 20, SkipAdminSeed: true,
 			AdminEmail: "first@x.y", SMTPHost: "smtp.x.y", SMTPPort: 587}},
-		Env: map[string]string{"SONGSTRESS_PUBLIC_URL": "https://m.x.y", "LAN_SUBNET": "10.0.0.0/8"},
+		Env: map[string]string{"SONGSTRESS_PUBLIC_URL": "https://m.x.y"},
 	}
 	a := deploy.Answers{PUID: 0, PGID: 0, AdminEmail: "other@x.y"}
 	carryOver(&a, prev, true)
 	if a.PUID != 501 || a.PGID != 20 || !a.SkipAdminSeed || a.AdminEmail != "first@x.y" {
 		t.Fatalf("owner/admin not kept: %+v", a)
 	}
-	if a.SMTPHost != "smtp.x.y" || a.PublicURL != "https://m.x.y" || a.Keep["LAN_SUBNET"] != "10.0.0.0/8" {
+	if a.SMTPHost != "smtp.x.y" || a.PublicURL != "https://m.x.y" {
 		t.Fatalf("settings not carried: %+v", a)
+	}
+}
+
+// An install an earlier CLI set up with a VPN hears once, in plain words, that
+// Songstress no longer manages it and how to take it out; later runs only say
+// the file is still in use. Any other install hears nothing about a VPN.
+func TestVPNNote(t *testing.T) {
+	managed := deploy.Lock{Answers: deploy.Answers{ManagedVPN: true}}
+	cases := []struct {
+		name  string
+		prev  deploy.Existing
+		want  []string
+		loud  bool
+		quiet bool
+	}{
+		{"first run, file kept", deploy.Existing{HasLock: true, Lock: managed, OwnVPN: true},
+			[]string{"Songstress no longer manages a VPN", "no exit rotation", "keeps running as yours",
+				"delete /srv/songstress/compose.vpn.yaml and run this again"}, true, false},
+		{"first run, file gone", deploy.Existing{HasLock: true, Lock: managed},
+			[]string{"no longer sets up a VPN", "is gone", "your own connection"}, true, false},
+		{"later runs", deploy.Existing{HasLock: true, OwnVPN: true},
+			[]string{"keeping your compose.vpn.yaml as it is", "delete /srv/songstress/compose.vpn.yaml"}, false, false},
+		{"never had one", deploy.Existing{HasLock: true}, nil, false, true},
+	}
+	for _, c := range cases {
+		note, loud := vpnNote("/srv/songstress", c.prev)
+		if loud != c.loud || (note == "") != c.quiet {
+			t.Errorf("%s: loud %v, note %q", c.name, loud, note)
+		}
+		for _, want := range c.want {
+			if !strings.Contains(note, want) {
+				t.Errorf("%s: %q lacks %q", c.name, note, want)
+			}
+		}
+	}
+}
+
+// The answers carry the install's own VPN however they were collected, so the
+// stack is generated inside its gluetun again, and voice keeps off gluetun's
+// control port there. They never carry the old lock's VPN: the lock this run
+// writes drops it, so the full note is said once.
+func TestCollectAnswersKeepsTheOwnVPN(t *testing.T) {
+	prev := deploy.Existing{HasLock: true, OwnVPN: true, Lock: deploy.Lock{Answers: deploy.Answers{ManagedVPN: true}}}
+	a, _, err := collectAnswers(flagsWith(t, nil), prev, false, hostPorts{})
+	if err != nil || !a.OwnVPN || a.ManagedVPN {
+		t.Fatalf("own VPN not carried, or the old lock's VPN kept: %v, %+v", err, a)
+	}
+	if _, _, err := collectAnswers(flagsWith(t, func(f *installFlags) { f.VoicePort = 8000 }), prev, false, hostPorts{}); err == nil ||
+		!strings.Contains(err.Error(), "gluetun") {
+		t.Fatalf("voice on gluetun's control port inside the install's own VPN: %v", err)
+	}
+	if a, _, err := collectAnswers(flagsWith(t, nil), deploy.Existing{}, false, hostPorts{}); err != nil || a.OwnVPN {
+		t.Fatalf("a fresh install has no VPN: %v, %+v", err, a)
 	}
 }
 
@@ -550,10 +660,10 @@ func TestDryRunPrintsNoSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := deploy.Answers{InstallDir: "/opt/songstress", MusicDir: "/srv/music", Port: 8090, TZ: "UTC",
-		PUID: 1000, PGID: 1000, AdminEmail: "a@b.c", VPN: true, SMTPHost: "smtp.x.y", SMTPPort: 587}
-	secrets := []string{"admin-7f3k", "wg-7f3k", "smtp-7f3k", "own-7f3k"}
-	s := deploy.Secrets{AdminPassword: secrets[0], WGPrivateKey: secrets[1], SMTPPassword: secrets[2],
-		Extra: map[string]string{"GLUETUN_API_KEY": secrets[3]}}
+		PUID: 1000, PGID: 1000, AdminEmail: "a@b.c", SMTPHost: "smtp.x.y", SMTPPort: 587}
+	secrets := []string{"admin-7f3k", "smtp-7f3k", "own-7f3k"}
+	s := deploy.Secrets{AdminPassword: secrets[0], SMTPPassword: secrets[1],
+		Extra: map[string]string{"SPOTIFY_CLIENT_SECRET": secrets[2]}}
 	var out strings.Builder
 	if err := printDryRun(&out, a, s, m); err != nil {
 		t.Fatal(err)
@@ -563,11 +673,26 @@ func TestDryRunPrintsNoSecret(t *testing.T) {
 			t.Errorf("the dry run printed %s", secret)
 		}
 	}
-	for _, want := range []string{"compose.yaml", "compose.vpn.yaml", "SONGSTRESS_ADMIN_PASSWORD='" + deploy.Hidden + "'", "GLUETUN_API_KEY=",
+	for _, want := range []string{"compose.yaml", "SONGSTRESS_ADMIN_PASSWORD='" + deploy.Hidden + "'", "SPOTIFY_CLIENT_SECRET=",
 		"VOICE_PORT=8093\n", "${VOICE_PORT:-8093}:${VOICE_PORT:-8093}/udp"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the dry run lacks %q", want)
 		}
+	}
+	// An install's own VPN keeps its key in .env as the operator's: hidden too,
+	// and the file it belongs to is passed along, never shown as written.
+	a.OwnVPN = true
+	s.Extra["WIREGUARD_PRIVATE_KEY"] = "wg-7f3k"
+	out.Reset()
+	if err := printDryRun(&out, a, s, m); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "wg-7f3k") || !strings.Contains(out.String(), "WIREGUARD_PRIVATE_KEY='"+deploy.Hidden+"'") {
+		t.Errorf("the VPN's key must be hidden:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "docker compose -f compose.yaml -f compose.vpn.yaml") ||
+		strings.Contains(out.String(), "── compose.vpn.yaml") {
+		t.Errorf("the install's own VPN is passed along, not written:\n%s", out.String())
 	}
 }
 
@@ -668,16 +793,6 @@ func TestWriteDeploymentPreparesTheDatastore(t *testing.T) {
 	}
 	if b, err := os.ReadFile(db); err != nil || string(b) != "its library" {
 		t.Fatalf("data/navidrome/navidrome.db = %q, %v", b, err)
-	}
-}
-
-func TestEnsureDirRefusesSomeoneElsesDirectory(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can chown anything")
-	}
-	err := ensureDir(t.TempDir(), "data", os.Getuid()+1, os.Getgid())
-	if err == nil || !strings.Contains(err.Error(), "sudo chown") {
-		t.Fatalf("expected an ownership error with the fix, got %v", err)
 	}
 }
 

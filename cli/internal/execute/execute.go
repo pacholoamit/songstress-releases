@@ -49,16 +49,16 @@ func absArgs(dir string, composeArgs []string) []string {
 // no registry has; `up -d` is then the integrity gate.
 //
 // `up` removes the containers of services this run no longer generates —
-// the VPN turned off, the side-cars and the music server an install from
-// before ran beside Songstress — instead of leaving them running beside the
-// new stack.
+// the gluetun of a compose.vpn.yaml the operator deleted, the side-cars and
+// the music server an install from before ran beside Songstress — instead of
+// leaving them running beside the new stack.
 func Up(dir string, composeArgs []string, run preflight.Runner, show Shower, report func(string), localImage bool) error {
 	say := func(s string) {
 		if report != nil {
 			report(s)
 		}
 	}
-	base := append([]string{"compose", "--project-directory", dir}, absArgs(dir, composeArgs)...)
+	base := compose(dir, composeArgs)
 
 	say("Pulling images (a first install downloads a few GB)…")
 	pull := append(base, "pull")
@@ -79,9 +79,24 @@ func Up(dir string, composeArgs []string, run preflight.Runner, show Shower, rep
 	return nil
 }
 
+// compose is `docker compose`'s arguments for the install in dir.
+func compose(dir string, composeArgs []string) []string {
+	return append([]string{"compose", "--project-directory", dir}, absArgs(dir, composeArgs)...)
+}
+
 // PS returns `docker compose ps` output for the success report.
 func PS(dir string, composeArgs []string, run preflight.Runner) string {
-	args := append([]string{"compose", "--project-directory", dir}, absArgs(dir, composeArgs)...)
-	out, _ := run("docker", append(args, "ps", "--format", "table {{.Name}}\t{{.Status}}")...)
+	out, _ := run("docker", append(compose(dir, composeArgs), "ps", "--format", "table {{.Name}}\t{{.Status}}")...)
 	return out
+}
+
+// Health is the songstress container's health as Docker's healthcheck last
+// saw it ("healthy", "unhealthy", "starting"), or "" when it has none or
+// Docker can't say. Healthy means the server answers inside the container.
+func Health(dir string, composeArgs []string, run preflight.Runner) string {
+	out, err := run("docker", append(compose(dir, composeArgs), "ps", "--format", "{{.Health}}", "songstress")...)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
 }

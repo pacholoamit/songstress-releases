@@ -4,7 +4,7 @@
 # outside it, so your devices and the other services still reach Songstress.
 services:
   gluetun:
-    image: {{ .Pins.gluetun }}
+    image: qmcgaw/gluetun:v3
     container_name: songstress-gluetun
     cap_add:
       - NET_ADMIN
