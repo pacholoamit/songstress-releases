@@ -96,7 +96,7 @@ kept by later re-runs.`,
 	c.Flags().StringVar(&f.AdminEmail, "admin-email", "admin@songstress.local", "admin sign-in email (web/desktop/mobile + dashboard)")
 	c.Flags().StringVar(&f.AdminPassword, "admin-password", "", "set the admin password instead of generating one (first install only)")
 	c.Flags().BoolVar(&f.SkipAdminSeed, "skip-admin-seed", false, "leave the admin unset — create it in-app on first connect")
-	c.Flags().BoolVar(&f.Telemetry, "telemetry", true, "share diagnostics, with each signed-in person's name, email, username, role and account ID, the server's ID and address, and each device's model, system, app version and IP address")
+	c.Flags().BoolVar(&f.Telemetry, "telemetry", true, "share diagnostics: errors, performance, session replays, and what people open and press, with each signed-in person's name, email, username, role and account ID, the server's ID and address, and each device's model, system, app version and IP address")
 	c.Flags().StringVar(&f.SongstressImage, "songstress-image", "", "override the pinned songstress image (testing)")
 	c.Flags().StringVar(&f.PublicURL, "public-url", "", "SONGSTRESS_PUBLIC_URL — where your proxy/tunnel serves Songstress, for emailed links")
 	c.Flags().IntVar(&f.PUID, "puid", 0, "run Songstress as this user id (PUID; default: you, or the music folder's owner when you install as root); a re-run keeps it")
